@@ -1,0 +1,26 @@
+# Wiki source and generated databases (local only, CC BY-NC-SA content)
+*.zim
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+/data/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Rust / Tauri
+/target/
+**/target/
+app/node_modules/
+app/dist/
+
+# Whisper models
+*.bin
+*.gguf
+
+# Local Claude settings
+.claude/settings.local.json

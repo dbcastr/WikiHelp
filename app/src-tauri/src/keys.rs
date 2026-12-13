@@ -31,6 +31,11 @@ impl ScanKey {
     }
 }
 
+/// Every `KeyboardEvent.code` name that can be the talk key (for the settings screen).
+pub fn codes() -> impl Iterator<Item = &'static str> {
+    TABLE.iter().map(|&(name, _)| name)
+}
+
 const TABLE: &[(&str, u32)] = &[
     ("Backquote", 0x29),
     ("Escape", 0x01),

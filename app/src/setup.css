@@ -1,0 +1,60 @@
+/* The setup window: settings.css plus the step list, the Back / Skip / Next bar and the build
+   progress bar. */
+
+main {
+  display: flex;
+  flex-direction: column;
+}
+
+main > section {
+  flex: 1;
+}
+
+.steps button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.steps .tick {
+  display: inline-block;
+  width: 16px;
+  text-align: center;
+  color: var(--ok);
+}
+
+.steps button[aria-current="page"] .tick {
+  color: inherit;
+}
+
+.steps button.done .tick::before {
+  content: "✓";
+}
+
+.optional {
+  font-size: 14px;
+  font-weight: normal;
+  color: var(--muted);
+}
+
+.wizard {
+  display: flex;
+  gap: 8px;
+  max-width: 640px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.wizard .spacer {
+  flex: 1;
+}
+
+progress {
+  width: 320px;
+  height: 14px;
+  accent-color: var(--accent);
+}
+
+#done-missing {
+  padding-left: 20px;
+}

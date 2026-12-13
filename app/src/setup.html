@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Set up WikiHelp</title>
+    <link rel="stylesheet" href="settings.css" />
+    <link rel="stylesheet" href="setup.css" />
+    <script src="common.js" defer></script>
+    <script src="setup.js" defer></script>
+  </head>
+  <body>
+    <nav class="sidebar steps" aria-label="Setup steps">
+      <button type="button" data-step="claude"><span class="tick"></span>Claude key</button>
+      <button type="button" data-step="openai"><span class="tick"></span>OpenAI key</button>
+      <button type="button" data-step="wiki"><span class="tick"></span>Wiki file</button>
+      <button type="button" data-step="speech"><span class="tick"></span>Speech model</button>
+      <button type="button" data-step="done"><span class="tick"></span>Done</button>
+    </nav>
+
+    <main>
+      <p id="problem" class="banner error" hidden></p>
+      <p id="data-dir-note" class="note" hidden></p>
+
+      <!-- 1. Claude key -->
+      <section id="claude" hidden>
+        <h1>Claude key</h1>
+        <p>
+          WikiHelp asks Claude (Anthropic) to answer your questions from the wiki. Paste your
+          Claude API key; it is checked, then kept in Windows Credential Manager.
+        </p>
+        <div class="key" data-provider="claude"></div>
+      </section>
+
+      <!-- 2. OpenAI key (optional) -->
+      <section id="openai" hidden>
+        <h1>OpenAI key <span class="optional">(optional)</span></h1>
+        <p>For spoken replies with OpenAI voices. You can add it later in Settings.</p>
+        <div class="key" data-provider="open_ai"></div>
+      </section>
+
+      <!-- 3. Wiki file -->
+      <section id="wiki" hidden>
+        <h1>Wiki file</h1>
+        <p>
+          WikiHelp answers from an offline copy of the Terraria wiki. Download the wiki file (a
+          Kiwix <code>.zim</code> file, about 1.1 GB), then choose it here: WikiHelp builds its
+          database from it.
+        </p>
+        <div class="inline">
+          <button id="wiki-get" type="button">Get the wiki file</button>
+          <button id="wiki-choose" type="button" class="primary">Choose .zim file…</button>
+        </div>
+        <p id="wiki-message" class="line"></p>
+        <div id="wiki-progress" hidden>
+          <div class="inline">
+            <progress id="wiki-bar" max="100" value="0"></progress>
+            <span id="wiki-percent"></span>
+            <button id="wiki-cancel" type="button">Cancel</button>
+          </div>
+          <p id="wiki-phase" class="hint"></p>
+        </div>
+        <p class="hint">
+          Database: <code id="wiki-path" class="path"></code>
+          <span id="wiki-line" class="line"></span>
+        </p>
+      </section>
+
+      <!-- 4. Speech model -->
+      <section id="speech" hidden>
+        <h1>Speech model</h1>
+        <p>
+          WikiHelp recognises what you say on this PC with Whisper. It needs the
+          <strong id="speech-model"></strong> model (<span id="speech-size"></span> MB), downloaded
+          once.
+        </p>
+        <div class="inline">
+          <button id="speech-download" type="button" class="primary">Download</button>
+        </div>
+        <p id="speech-line" class="line"></p>
+      </section>
+
+      <!-- Done -->
+      <section id="done" hidden>
+        <h1 id="done-title"></h1>
+        <p id="done-text"></p>
+        <ul id="done-missing"></ul>
+      </section>
+
+      <footer class="wizard">
+        <button id="back" type="button">Back</button>
+        <span class="spacer"></span>
+        <button id="skip" type="button">Skip</button>
+        <button id="next" type="button" class="primary">Next</button>
+      </footer>
+    </main>
+  </body>
+</html>

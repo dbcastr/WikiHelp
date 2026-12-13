@@ -127,6 +127,11 @@ function applyStyle(s) {
 async function start() {
   // Listen first so no update is missed; `seq` drops whichever copy is older.
   await listen("overlay-view", (event) => render(event.payload));
+  // The settings screen changed the look: redraw, since the cut depends on the font.
+  await listen("overlay-style", (event) => {
+    applyStyle(event.payload);
+    if (lastView) draw(lastView);
+  });
   const init = await invoke("overlay_init");
   applyStyle(init.style);
   render(init.view);

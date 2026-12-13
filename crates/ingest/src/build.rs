@@ -1,20 +1,23 @@
 //! Writes the SQLite database (PLAN step 5): pages, sections (+ FTS5), aliases, recipes and
 //! vocabulary, using the schema from `wikihelp_core::schema`.
 //!
-//! The database is written to `<out>.tmp` and renamed over `<out>` only when the build
-//! succeeds, so readers never see a half-built file.
+//! [`run`] writes a fresh database file; `lib.rs` points it at a temporary file and moves that
+//! over the real one only when the build succeeds, so readers never see a half-built file.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, ErrorCode, params};
 use wiki::{Entry, EntryKind, Page, Zim, display_title, parse_page, vocabulary_kind};
 use wikihelp_core::schema::{SCHEMA_VERSION, SOURCE_TERRARIA, SQL};
 use wikihelp_core::{Recipe, normalize_name};
 
+use crate::BuildSummary;
 use crate::corpus::{self, CONTENT_NS, Index, Parsed, for_each_page};
+use crate::error::{BuildError, Result};
+use crate::progress::{Phase, Reporter};
 
 /// Pages of the fixture database, by wiki title. Other agents write tests against this list:
 /// change it only together with them.
@@ -52,85 +55,106 @@ pub enum Mode {
     Fixture,
 }
 
-pub fn run(zim: &Zim, source_file: &str, out: &Path, mode: Mode) -> Result<()> {
-    let t0 = Instant::now();
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
-    let tmp = out.with_extension("db.tmp");
-    let _ = std::fs::remove_file(&tmp);
+/// Steps of [`Phase::Finishing`]: full-text index, commit and statistics, moving the file.
+pub(crate) const FINISH_STEPS: usize = 3;
 
-    let index = Index::read(zim)?;
-    let mut db = Db::create(&tmp)?;
+/// Builds the database at `path` (a new file) from `zim`. Leaves the final
+/// [`Phase::Finishing`] step (moving the file into place) to the caller. The summary's
+/// `elapsed` is left at zero.
+pub(crate) fn run(
+    zim: &Zim,
+    source_file: &str,
+    path: &Path,
+    mode: Mode,
+    rep: &mut Reporter,
+) -> Result<BuildSummary> {
+    let mut notes = Vec::new();
+    rep.start(Phase::Reading, zim.entry_count() as usize)?;
+    let index = Index::read(zim, |done| rep.update(done))?;
+    let cancel = rep.cancel_flag();
+    let mut db = Db::create(path)?;
 
     // Soft redirects (HTML stubs with <meta refresh>) by their own path: target path.
     let mut soft: HashMap<String, String> = HashMap::new();
     // Titles of the soft redirect stubs, for aliases.
     let mut soft_titles: Vec<(String, String)> = Vec::new();
 
+    // Pages are counted in clusters (see `corpus::for_each_page`).
+    let clusters = corpus::cluster_count(&index.html);
     match mode {
         Mode::Full => {
-            let total = index.html.len();
-            let mut seen = 0usize;
+            rep.start(Phase::Pages, clusters)?;
             let mut excluded: BTreeMap<&str, usize> = BTreeMap::new();
-            for_each_page(zim, &index.html, CLUSTERS_PER_BATCH, corpus::all, |p| {
-                seen += 1;
-                if seen.is_multiple_of(2000) {
-                    eprintln!(
-                        "  {seen}/{total} HTML entries ({:.0}s)",
-                        t0.elapsed().as_secs_f64()
-                    );
-                }
-                collect_soft(&p, &mut soft, &mut soft_titles);
-                match corpus::exclusion(&p.entry.path, &p.page) {
-                    Some(why) => {
-                        *excluded.entry(why).or_default() += 1;
-                        Ok(())
+            for_each_page(
+                zim,
+                &index.html,
+                CLUSTERS_PER_BATCH,
+                corpus::all,
+                cancel,
+                |p| {
+                    collect_soft(&p, &mut soft, &mut soft_titles);
+                    match corpus::exclusion(&p.entry.path, &p.page) {
+                        Some(why) => {
+                            *excluded.entry(why).or_default() += 1;
+                            Ok(())
+                        }
+                        None => db.add_page(&p.entry, &p.page),
                     }
-                    None => db.add_page(&p.entry, &p.page),
-                }
-            })?;
-            eprintln!(
-                "  {total} HTML entries: {} pages kept, left out {excluded:?}",
+                },
+                |done| rep.update(done),
+            )?;
+            notes.push(format!(
+                "{} HTML entries in {clusters} clusters: {} pages kept, left out {excluded:?}",
+                index.html.len(),
                 db.page_ids.len()
-            );
+            ));
         }
         Mode::Fixture => {
-            for &title in FIXTURE_PAGES {
+            // The fixture pages (one unit each), then a scan of every cluster for soft
+            // redirects (which can point at a fixture page from anywhere in the wiki).
+            let fixed = FIXTURE_PAGES.len();
+            rep.start(Phase::Pages, fixed + clusters)?;
+            for (i, &title) in FIXTURE_PAGES.iter().enumerate() {
+                rep.update(i)?;
                 let (entry, page) = resolve_page(zim, title)?;
                 let requested = title.replace(' ', "_");
                 if entry.path != requested {
-                    eprintln!(
-                        "  fixture: {title} -> {} (closest real page)",
+                    notes.push(format!(
+                        "fixture: {title} -> {} (closest real page)",
                         display_title(&entry)
-                    );
+                    ));
                 }
                 if !db.page_ids.contains_key(&entry.path) {
                     db.add_page(&entry, &page)?;
                 }
             }
-            // Soft redirects anywhere in the wiki can point at a fixture page.
-            let t = Instant::now();
             for_each_page(
                 zim,
                 &index.html,
                 CLUSTERS_PER_BATCH,
                 corpus::soft_redirect_stub,
+                cancel,
                 |p| {
                     collect_soft(&p, &mut soft, &mut soft_titles);
                     Ok(())
                 },
+                |done| rep.update(fixed + done),
             )?;
-            eprintln!(
-                "  scanned soft redirects in {:.1}s",
-                t.elapsed().as_secs_f64()
-            );
         }
     }
+    rep.complete();
 
-    // Aliases: ZIM redirects, then soft redirects, resolved to a page in the database.
+    // Aliases: ZIM redirects, then soft redirects, resolved to a page in the database; then
+    // old names from Legacy: redirects (a second pass over the redirects) and History renames.
+    rep.start(
+        Phase::Aliases,
+        2 * index.redirects.len() + soft_titles.len(),
+    )?;
+    let mut done = 0usize;
     let mut alias_misses = 0usize;
     for r in &index.redirects {
+        done += 1;
+        rep.update(done)?;
         match resolve_alias_target(zim, r.clone(), &soft)? {
             Some(path) => match db.page_ids.get(&path).copied() {
                 Some(id) => {
@@ -142,6 +166,8 @@ pub fn run(zim: &Zim, source_file: &str, out: &Path, mode: Mode) -> Result<()> {
         }
     }
     for (title, path) in &soft_titles {
+        done += 1;
+        rep.update(done)?;
         let target = follow_soft(zim, path, &soft)?;
         match target.and_then(|t| db.page_ids.get(&t).copied()) {
             Some(id) => {
@@ -157,29 +183,21 @@ pub fn run(zim: &Zim, source_file: &str, out: &Path, mode: Mode) -> Result<()> {
         }
     }
     if mode == Mode::Full {
-        eprintln!("  {alias_misses} redirects point outside the article set (skipped)");
+        notes.push(format!(
+            "{alias_misses} redirects point outside the article set (skipped)"
+        ));
     }
-    let legacy = legacy_aliases(zim, &index, &mut db)?;
+    let legacy = legacy_aliases(zim, &index, &mut db, rep, done)?;
     let renamed = db.history_aliases()?;
-    eprintln!(
-        "  old names: {legacy} aliases from Legacy: redirects, {renamed} from History renames"
-    );
+    notes.push(format!(
+        "old names: {legacy} aliases from Legacy: redirects, {renamed} from History renames"
+    ));
+    rep.complete();
 
     let source_date = zim.metadata("Date")?.unwrap_or_default();
-    let counts = db.finish(source_file, &source_date)?;
-    replace_file(&tmp, out)?;
-    let size = std::fs::metadata(out)?.len();
-
-    println!(
-        "wrote {} in {:.1}s ({:.1} MB)",
-        out.display(),
-        t0.elapsed().as_secs_f64(),
-        size as f64 / 1e6
-    );
-    for (table, n) in counts {
-        println!("{n:>9}  {table}");
-    }
-    Ok(())
+    let mut summary = db.finish(source_file, &source_date, rep)?;
+    summary.notes = notes;
+    Ok(summary)
 }
 
 /// Old names that survive only as redirects to an old-gen `Legacy:` page (left out of the
@@ -187,10 +205,18 @@ pub fn run(zim: &Zim, source_file: &str, out: &Path, mode: Mode) -> Result<()> {
 /// ties that page to the current article with its own `Legacy:Volcano` redirect. When the
 /// names around one Legacy page (its title and everything redirecting to it, without the
 /// prefix) match exactly one page in the database, the other names become its aliases.
-/// Returns the number of aliases added.
-fn legacy_aliases(zim: &Zim, index: &Index, db: &mut Db) -> Result<usize> {
+/// Reports progress per redirect, counting on from `done`. Returns the number of aliases added.
+fn legacy_aliases(
+    zim: &Zim,
+    index: &Index,
+    db: &mut Db,
+    rep: &mut Reporter,
+    mut done: usize,
+) -> Result<usize> {
     let mut groups: BTreeMap<String, Vec<&Entry>> = BTreeMap::new();
     for r in &index.redirects {
+        done += 1;
+        rep.update(done)?;
         if r.path.contains('/') {
             continue; // translations
         }
@@ -278,25 +304,29 @@ fn renames(text: &str) -> Vec<(String, String)> {
 }
 
 /// Moves the finished database over the old one. On Windows this fails while another program
-/// has the old file open (e.g. a test run reading the fixture), so retry for a few seconds.
-fn replace_file(tmp: &Path, out: &Path) -> Result<()> {
-    let mut last = None;
-    for _ in 0..20 {
+/// has the old file open (e.g. a test run reading the fixture), so retry for a few seconds;
+/// `cancel` stops the retries.
+pub(crate) fn replace_file(tmp: &Path, out: &Path, cancel: &AtomicBool) -> Result<()> {
+    let mut tries = 0;
+    loop {
         match std::fs::rename(tmp, out) {
             Ok(()) => return Ok(()),
-            Err(e) => {
-                last = Some(e);
-                std::thread::sleep(std::time::Duration::from_millis(250));
+            Err(e) if tries >= 20 => {
+                return Err(BuildError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "replacing {} (is it open in another program?): {e}",
+                        out.display()
+                    ),
+                )));
+            }
+            Err(_) if cancel.load(Ordering::Relaxed) => return Err(BuildError::Cancelled),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(250));
             }
         }
     }
-    Err(last.unwrap()).with_context(|| {
-        format!(
-            "replacing {} (is it open in another program? the new build is at {})",
-            out.display(),
-            tmp.display()
-        )
-    })
 }
 
 /// Finds a page by title, following ZIM redirects and soft redirects. Returns the final
@@ -306,7 +336,7 @@ fn resolve_page(zim: &Zim, title: &str) -> Result<(Entry, Page)> {
     for _ in 0..MAX_HOPS {
         let entry = zim
             .find(CONTENT_NS, &path)?
-            .with_context(|| format!("no page {title:?} in the ZIM"))?;
+            .ok_or_else(|| BuildError::Other(format!("no page {title:?} in the ZIM")))?;
         let entry = zim.resolve(entry)?;
         let html = String::from_utf8_lossy(&zim.content(&entry)?).into_owned();
         let page = parse_page(&html);
@@ -315,7 +345,42 @@ fn resolve_page(zim: &Zim, title: &str) -> Result<(Entry, Page)> {
             None => return Ok((entry, page)),
         }
     }
-    bail!("too many redirects for {title:?}")
+    Err(BuildError::Other(format!(
+        "too many redirects for {title:?}"
+    )))
+}
+
+/// Runs a (long) SQL statement that stops with `Cancelled` when `cancel` is set while it runs:
+/// a watcher thread interrupts the connection.
+fn interruptible<T>(
+    conn: &Connection,
+    cancel: &AtomicBool,
+    f: impl FnOnce() -> rusqlite::Result<T>,
+) -> Result<T> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(BuildError::Cancelled);
+    }
+    let handle = conn.get_interrupt_handle();
+    let finished = AtomicBool::new(false);
+    let result = std::thread::scope(|s| {
+        let watcher = s.spawn(|| {
+            while !finished.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    handle.interrupt();
+                    return;
+                }
+                std::thread::park_timeout(Duration::from_millis(50));
+            }
+        });
+        let result = f();
+        finished.store(true, Ordering::Relaxed);
+        watcher.thread().unpark();
+        result
+    });
+    result.map_err(|e| match e.sqlite_error_code() {
+        Some(ErrorCode::OperationInterrupted) => BuildError::Cancelled,
+        _ => e.into(),
+    })
 }
 
 fn collect_soft(
@@ -420,7 +485,7 @@ impl Db {
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = -200000;",
         )?;
-        conn.execute_batch(SQL).context("creating schema")?;
+        conn.execute_batch(SQL)?;
         conn.execute_batch("BEGIN")?;
         Ok(Self {
             conn,
@@ -576,18 +641,28 @@ impl Db {
         }
     }
 
-    /// Writes vocabulary and meta, builds the full-text index and commits. Returns row counts.
-    fn finish(self, source_file: &str, source_date: &str) -> Result<Vec<(&'static str, usize)>> {
+    /// Writes vocabulary and meta, builds the full-text index, commits and closes the
+    /// database. Reports [`Phase::Vocabulary`] and the first two [`Phase::Finishing`] steps.
+    /// Returns the row counts (no notes, zero `elapsed`).
+    fn finish(
+        self,
+        source_file: &str,
+        source_date: &str,
+        rep: &mut Reporter,
+    ) -> Result<BuildSummary> {
         let mut terms: Vec<(&String, &&str)> = self.vocabulary.iter().collect();
         terms.sort();
+        rep.start(Phase::Vocabulary, terms.len())?;
         {
             let mut st = self
                 .conn
                 .prepare_cached("INSERT INTO vocabulary (term, kind) VALUES (?1, ?2)")?;
-            for (term, kind) in &terms {
+            for (i, (term, kind)) in terms.iter().enumerate() {
+                rep.update(i)?;
                 st.execute(params![term, kind])?;
             }
         }
+        rep.complete();
         let meta = [
             ("schema_version", SCHEMA_VERSION.to_string()),
             ("source", SOURCE_TERRARIA.to_string()),
@@ -601,11 +676,20 @@ impl Db {
                 params![k, v],
             )?;
         }
-        self.conn.execute(
-            "INSERT INTO sections_fts (sections_fts) VALUES ('rebuild')",
-            [],
-        )?;
-        self.conn.execute_batch("COMMIT; ANALYZE;")?;
+
+        rep.start(Phase::Finishing, FINISH_STEPS)?;
+        let cancel = rep.cancel_flag();
+        interruptible(&self.conn, cancel, || {
+            self.conn.execute(
+                "INSERT INTO sections_fts (sections_fts) VALUES ('rebuild')",
+                [],
+            )
+        })?;
+        rep.update(1)?;
+        interruptible(&self.conn, cancel, || {
+            self.conn.execute_batch("COMMIT; ANALYZE;")
+        })?;
+        rep.update(2)?;
 
         let count = |table: &str| -> Result<usize> {
             let n: i64 =
@@ -613,21 +697,20 @@ impl Db {
                     .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
             Ok(n as usize)
         };
-        let counts = vec![
-            ("pages", count("pages")?),
-            ("sections", count("sections")?),
-            ("aliases", count("aliases")?),
-            ("recipes", count("recipes")?),
-            ("recipe_ingredients", count("recipe_ingredients")?),
-            ("vocabulary", count("vocabulary")?),
-        ];
-        debug_assert_eq!(counts[1].1, self.sections);
-        debug_assert_eq!(counts[4].1, self.ingredients);
-        self.conn
-            .close()
-            .map_err(|(_, e)| e)
-            .context("closing database")?;
-        Ok(counts)
+        let summary = BuildSummary {
+            pages: count("pages")?,
+            sections: count("sections")?,
+            aliases: count("aliases")?,
+            recipes: count("recipes")?,
+            recipe_ingredients: count("recipe_ingredients")?,
+            vocabulary: count("vocabulary")?,
+            elapsed: Duration::ZERO,
+            notes: Vec::new(),
+        };
+        debug_assert_eq!(summary.sections, self.sections);
+        debug_assert_eq!(summary.recipe_ingredients, self.ingredients);
+        self.conn.close().map_err(|(_, e)| e)?;
+        Ok(summary)
     }
 }
 
@@ -802,17 +885,19 @@ mod tests {
         db.add_alias("Terrablade", id).unwrap();
         db.add_alias("Terrablade", id).unwrap(); // duplicate
         db.add_alias("Terra blade", id).unwrap(); // same as the title once normalized
-        let counts = db.finish("test.zim", "2026-10-23").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut rep = Reporter::new(&|_| {}, &cancel);
+        let s = db.finish("test.zim", "2026-10-23", &mut rep).unwrap();
         assert_eq!(
-            counts,
-            [
-                ("pages", 2),
-                ("sections", 4),
-                ("aliases", 1),
-                ("recipes", 1),
-                ("recipe_ingredients", 2),
-                ("vocabulary", 3),
-            ]
+            (
+                s.pages,
+                s.sections,
+                s.aliases,
+                s.recipes,
+                s.recipe_ingredients,
+                s.vocabulary
+            ),
+            (2, 4, 1, 1, 2, 3)
         );
 
         let conn = Connection::open(&path).unwrap();

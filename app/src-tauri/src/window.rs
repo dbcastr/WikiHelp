@@ -23,6 +23,8 @@ use crate::overlay::{self, Rect, Surface, View};
 pub const OVERLAY_LABEL: &str = "overlay";
 /// Event carrying a `View` to the page.
 pub const VIEW_EVENT: &str = "overlay-view";
+/// Event carrying new `OverlaySettings` to the page (the settings screen).
+pub const STYLE_EVENT: &str = "overlay-style";
 
 pub fn create(app: &AppHandle, settings: &OverlaySettings) -> tauri::Result<WebviewWindow> {
     let window =
@@ -45,6 +47,20 @@ pub fn create(app: &AppHandle, settings: &OverlaySettings) -> tauri::Result<Webv
     #[cfg(windows)]
     native::apply_styles(window.hwnd()?.0 as isize);
     Ok(window)
+}
+
+/// New overlay settings from the settings screen: restyles the page and moves and sizes the
+/// window. Never on the main thread, and never while holding the overlay lock (moving the
+/// window waits for the main thread, which may be waiting for that lock in `overlay_init`).
+pub fn restyle(app: &AppHandle, settings: &OverlaySettings) {
+    if let Err(e) = app.emit_to(OVERLAY_LABEL, STYLE_EVENT, settings) {
+        eprintln!("overlay: could not send the new style: {e}");
+    }
+    if let Some(window) = app.get_webview_window(OVERLAY_LABEL)
+        && let Err(e) = place(&window, settings)
+    {
+        eprintln!("overlay: could not move the window: {e}");
+    }
 }
 
 /// Moves and sizes the window for `settings` on the primary monitor.

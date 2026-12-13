@@ -104,6 +104,7 @@ pub trait PcmStream: Send {
 /// Settings for [`OpenAiTts`].
 #[derive(Debug, Clone)]
 pub struct TtsConfig {
+    /// Scheme and host, without `/v1` (the client adds it), e.g. `https://api.openai.com`.
     pub base_url: String,
     /// `gpt-4o-mini-tts` (default), `tts-1` or `tts-1-hd`.
     pub model: String,
@@ -207,6 +208,47 @@ impl OpenAiTts {
         }
         body
     }
+
+    /// Checks `key` (not the stored one) against OpenAI's `GET /v1/models`. Free: no tokens are
+    /// billed. Does not change the stored key.
+    ///
+    /// For the settings screen, before saving a pasted key: `Ok(())` means the key works,
+    /// `Error::Api` (401 for a wrong key) that OpenAI rejected it, `Error::Offline` that it
+    /// could not be checked. A blank key fails with `Error::MissingKey("OpenAI")` without
+    /// sending anything. No retries.
+    pub async fn check_key(&self, key: &str) -> Result<()> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(Error::MissingKey("OpenAI"));
+        }
+        let response = self
+            .http
+            .get(self.endpoint("models"))
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(offline)?;
+        success(response).await.map(drop)
+    }
+
+    /// The URL of `path` under the API's `/v1`.
+    fn endpoint(&self, path: &str) -> String {
+        format!("{}/v1/{path}", self.config.base_url.trim_end_matches('/'))
+    }
+}
+
+/// The response if its status is 2xx, else `Error::Api` with OpenAI's error message.
+async fn success(response: reqwest::Response) -> Result<reqwest::Response> {
+    let status = response.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(response);
+    }
+    let bytes = response.bytes().await.map_err(offline)?;
+    Err(Error::Api {
+        service: "OpenAI",
+        status,
+        message: error_message(&bytes),
+    })
 }
 
 fn clean_key(key: Option<String>) -> Option<String> {
@@ -251,30 +293,18 @@ impl SpeechClient for OpenAiTts {
             .ok()
             .and_then(|k| k.clone())
             .ok_or(Error::MissingKey("OpenAI"))?;
-        let url = format!(
-            "{}/v1/audio/speech",
-            self.config.base_url.trim_end_matches('/')
-        );
         let body = serde_json::to_vec(&self.body(text, voice))
             .map_err(|e| Error::Other(format!("cannot encode OpenAI request: {e}")))?;
         let response = self
             .http
-            .post(&url)
+            .post(self.endpoint("audio/speech"))
             .bearer_auth(&key)
             .header("content-type", "application/json")
             .body(body)
             .send()
             .await
             .map_err(offline)?;
-        let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            let bytes = response.bytes().await.map_err(offline)?;
-            return Err(Error::Api {
-                service: "OpenAI",
-                status,
-                message: error_message(&bytes),
-            });
-        }
+        let response = success(response).await?;
         Ok(Box::new(HttpPcm {
             response,
             carry: None,
@@ -426,7 +456,7 @@ mod tests {
             }
         }
 
-        fn error(status: u16, body: &str) -> Self {
+        fn json(status: u16, body: &str) -> Self {
             Self {
                 status,
                 content_type: "application/json",
@@ -572,8 +602,7 @@ mod tests {
 
     #[tokio::test]
     async fn error_status_becomes_api_error() {
-        let body = r#"{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#;
-        let (url, _rx) = serve(vec![Reply::error(401, body)]);
+        let (url, _rx) = serve(vec![Reply::json(401, OPENAI_401)]);
         let err = client(&url, Some("bad"))
             .synthesize("x", "alloy")
             .await
@@ -592,7 +621,7 @@ mod tests {
         }
 
         let body = r#"{"error":{"message":"Invalid value for 'voice'.","type":"invalid_request_error","code":null}}"#;
-        let (url, _rx) = serve(vec![Reply::error(400, body)]);
+        let (url, _rx) = serve(vec![Reply::json(400, body)]);
         let err = client(&url, Some("k"))
             .synthesize("x", "nobody")
             .await
@@ -649,6 +678,107 @@ mod tests {
         let err = tts.synthesize("x", "alloy").await.err().unwrap();
         assert!(matches!(err, Error::MissingKey("OpenAI")));
         tts.set_api_key(Some("sk-1".into()));
+        assert!(tts.has_key());
+    }
+
+    const OPENAI_401: &str = r#"{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#;
+
+    #[tokio::test]
+    async fn check_key_lists_models_with_the_given_key() {
+        let models = r#"{"object":"list","data":[{"id":"gpt-4o-mini-tts","object":"model","created":1,"owned_by":"system"}]}"#;
+        let (url, rx) = serve(vec![Reply::json(200, models)]);
+        // A trailing slash on the base URL changes nothing, as for speech.
+        let tts = client(&format!("{url}/"), Some("stored-key"));
+        tts.check_key("  sk-pasted \n").await.unwrap();
+
+        let got = rx.recv().unwrap();
+        assert!(got.head.starts_with("get /v1/models "), "{}", got.head);
+        // The pasted key, trimmed, not the stored one.
+        assert!(
+            got.head.contains("authorization: bearer sk-pasted\r\n"),
+            "{}",
+            got.head
+        );
+        assert!(!got.head.contains("stored-key"));
+        assert_eq!(got.body, Value::Null);
+        // The stored key is unchanged.
+        assert_eq!(tts.key.read().unwrap().as_deref(), Some("stored-key"));
+    }
+
+    #[tokio::test]
+    async fn check_key_reports_a_rejected_key() {
+        let (url, rx) = serve(vec![Reply::json(401, OPENAI_401)]);
+        let tts = client(&url, None);
+        let err = tts.check_key("sk-wrong").await.unwrap_err();
+        match err {
+            Error::Api {
+                service,
+                status,
+                message,
+            } => {
+                assert_eq!((service, status), ("OpenAI", 401));
+                assert_eq!(message, "invalid_api_key: Incorrect API key provided.");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let got = rx.recv().unwrap();
+        assert!(got.head.starts_with("get /v1/models "), "{}", got.head);
+        assert!(got.head.contains("authorization: bearer sk-wrong\r\n"));
+        // A rejected key is not stored.
+        assert!(!tts.has_key());
+    }
+
+    #[tokio::test]
+    async fn check_key_unreachable_server_is_offline() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let err = client(&format!("http://127.0.0.1:{port}"), None)
+            .check_key("sk-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Offline(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn check_key_without_an_answer_times_out_as_offline() {
+        // Accepts the connection, then says nothing.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        let config = TtsConfig {
+            base_url: url,
+            read_timeout: Duration::from_millis(300),
+            ..TtsConfig::default()
+        };
+        let tts = OpenAiTts::new(config, None).unwrap();
+        let started = std::time::Instant::now();
+        let err = tts.check_key("sk-1").await.unwrap_err();
+        assert!(matches!(err, Error::Offline(_)), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn check_key_blank_is_missing_without_sending() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let tts = client(&url, Some("stored-key"));
+        for key in ["", "   ", "\n\t "] {
+            let err = tts.check_key(key).await.unwrap_err();
+            assert!(matches!(err, Error::MissingKey("OpenAI")), "{err:?}");
+        }
+        // Nobody connected.
+        let accepted = listener.accept();
+        assert!(
+            matches!(&accepted, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "{accepted:?}"
+        );
         assert!(tts.has_key());
     }
 

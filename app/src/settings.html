@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>WikiHelp Settings</title>
+    <link rel="stylesheet" href="settings.css" />
+    <script src="common.js" defer></script>
+    <script src="settings.js" defer></script>
+  </head>
+  <body>
+    <nav class="sidebar" aria-label="Settings sections">
+      <button type="button" data-section="talk">Talk</button>
+      <button type="button" data-section="overlay">Overlay</button>
+      <button type="button" data-section="voice">Voice</button>
+      <button type="button" data-section="keys">API keys</button>
+      <button type="button" data-section="wiki">Wiki &amp; stage</button>
+    </nav>
+
+    <main>
+      <p id="banner" class="banner" hidden></p>
+      <p id="save-error" class="banner error" hidden></p>
+
+      <!-- Talk -->
+      <section id="talk" hidden>
+        <h1>Talk</h1>
+        <div class="grid">
+          <span class="label">Talk key</span>
+          <div>
+            <div class="inline">
+              <kbd id="talk-key" class="keycap"></kbd>
+              <button id="talk-key-change" type="button">Change…</button>
+            </div>
+            <p id="talk-key-message" class="hint" aria-live="polite"></p>
+          </div>
+
+          <label class="label" for="hold">Hold for</label>
+          <div>
+            <div class="inline">
+              <input id="hold" type="range" step="10" />
+              <output id="hold-value" for="hold"></output>
+            </div>
+            <p class="hint">A shorter press is a tap: it hides or shows the answer.</p>
+          </div>
+        </div>
+        <p class="hint">
+          Hold the talk key to ask a question; tap it to hide or show the answer. It is taken
+          from the game only while Terraria is in front, so pick a key the game doesn't need.
+        </p>
+      </section>
+
+      <!-- Overlay -->
+      <section id="overlay" hidden>
+        <h1>Overlay</h1>
+        <p class="hint">While this window is open, the overlay shows a sample answer.</p>
+        <div class="grid">
+          <label class="label" for="corner">Corner</label>
+          <select id="corner">
+            <option value="bottom_left">Bottom left</option>
+            <option value="bottom_right">Bottom right</option>
+            <option value="top_left">Top left</option>
+            <option value="top_right">Top right</option>
+          </select>
+
+          <label class="label" for="margin-x">Horizontal margin</label>
+          <div class="inline">
+            <input id="margin-x" type="number" step="1" />
+            <span class="unit">px</span>
+          </div>
+
+          <label class="label" for="margin-y">Vertical margin</label>
+          <div class="inline">
+            <input id="margin-y" type="number" step="1" />
+            <span class="unit">px</span>
+          </div>
+
+          <label class="label" for="width">Width</label>
+          <div class="inline">
+            <input id="width" type="range" step="10" />
+            <output id="width-value" for="width"></output>
+          </div>
+
+          <label class="label" for="max-height">Maximum height</label>
+          <div class="inline">
+            <input id="max-height" type="range" step="10" />
+            <output id="max-height-value" for="max-height"></output>
+          </div>
+
+          <label class="label" for="opacity">Background opacity</label>
+          <div class="inline">
+            <input id="opacity" type="range" min="0" max="100" step="1" />
+            <output id="opacity-value" for="opacity"></output>
+          </div>
+
+          <label class="label" for="font-family">Font</label>
+          <div>
+            <input id="font-family" type="text" list="fonts" spellcheck="false" />
+            <datalist id="fonts">
+              <option value="Segoe UI"></option>
+              <option value="Arial"></option>
+              <option value="Calibri"></option>
+              <option value="Consolas"></option>
+              <option value="Georgia"></option>
+              <option value="Tahoma"></option>
+              <option value="Trebuchet MS"></option>
+              <option value="Verdana"></option>
+            </datalist>
+          </div>
+
+          <label class="label" for="font-size">Text size</label>
+          <div class="inline">
+            <input id="font-size" type="range" step="1" />
+            <output id="font-size-value" for="font-size"></output>
+          </div>
+
+          <label class="label" for="text-color-text">Text colour</label>
+          <div class="inline color" data-color="text_color">
+            <input type="color" aria-label="Text colour" />
+            <input id="text-color-text" type="text" spellcheck="false" />
+          </div>
+
+          <label class="label" for="question-color-text">Question colour</label>
+          <div>
+            <div class="inline color" data-color="question_color">
+              <input type="color" aria-label="Question colour" />
+              <input id="question-color-text" type="text" spellcheck="false" />
+            </div>
+            <p class="hint">Also used for the small lines under the answer.</p>
+          </div>
+
+          <label class="label" for="background-color-text">Background colour</label>
+          <div class="inline color" data-color="background_color">
+            <input type="color" aria-label="Background colour" />
+            <input id="background-color-text" type="text" spellcheck="false" />
+          </div>
+        </div>
+      </section>
+
+      <!-- Voice -->
+      <section id="voice" hidden>
+        <h1>Voice</h1>
+        <p id="tts-note" class="note" hidden></p>
+
+        <h2>Spoken replies</h2>
+        <div class="grid">
+          <span class="label"></span>
+          <label class="check"><input id="voice-enabled" type="checkbox" /> Speak answers aloud</label>
+
+          <span class="label">Engine</span>
+          <div class="radios" role="radiogroup" aria-label="Engine">
+            <label class="check"><input type="radio" name="engine" value="open_ai" /> OpenAI (online)</label>
+            <label class="check"><input type="radio" name="engine" value="piper" /> Piper (on this PC)</label>
+          </div>
+
+          <label class="label" for="openai-voice">OpenAI voice</label>
+          <select id="openai-voice"></select>
+
+          <label class="label" for="piper-voice">Piper voice</label>
+          <select id="piper-voice"></select>
+
+          <span class="label"></span>
+          <label class="check"
+            ><input id="fallback" type="checkbox" /> Use Piper when OpenAI can't speak</label
+          >
+        </div>
+        <ul id="voice-notes" class="lines"></ul>
+
+        <h2>Speech recognition</h2>
+        <div class="grid">
+          <label class="label" for="model">Model</label>
+          <div>
+            <select id="model"></select>
+            <p id="model-hint" class="hint"></p>
+          </div>
+
+          <span class="label"></span>
+          <label class="check"><input id="force-cpu" type="checkbox" /> Use the CPU only</label>
+        </div>
+        <p id="speech-line" class="line"></p>
+        <div id="gpu-crash" class="inline" hidden>
+          <span class="tone-warning">GPU transcription crashed last time; using CPU.</span>
+          <button id="gpu-try" type="button">Try GPU again (restarts WikiHelp)</button>
+        </div>
+
+        <h2>Microphone</h2>
+        <div class="grid">
+          <label class="label" for="microphone">Microphone</label>
+          <select id="microphone"></select>
+        </div>
+        <p id="microphone-line" class="line"></p>
+      </section>
+
+      <!-- API keys -->
+      <section id="keys" hidden>
+        <h1>API keys</h1>
+        <p class="hint">
+          Keys are kept in Windows Credential Manager, never in the settings file. Each key is
+          checked with its provider when you save it (this costs nothing).
+        </p>
+        <div class="key" data-provider="claude">
+          <h2>Claude</h2>
+          <p class="hint">Answers your questions.</p>
+        </div>
+        <div class="key" data-provider="open_ai">
+          <h2>OpenAI</h2>
+          <p class="hint">Speaks answers with OpenAI voices.</p>
+        </div>
+      </section>
+
+      <!-- Wiki & stage -->
+      <section id="wiki" hidden>
+        <h1>Wiki &amp; stage</h1>
+        <p id="data-dir-note" class="note" hidden></p>
+
+        <h2>Wiki database</h2>
+        <p><code id="database-path" class="path"></code></p>
+        <p id="database-line" class="line"></p>
+        <div class="inline">
+          <button id="database-choose" type="button">Choose file…</button>
+          <button id="database-default" type="button">Use default</button>
+        </div>
+        <p id="database-building" class="hint" hidden>
+          The wiki database is being built (Setup); the database can be changed once it is done.
+        </p>
+
+        <h2>Saved stage</h2>
+        <p class="hint">
+          The stage you mention ("I just beat Skeletron") is remembered for "what next"
+          questions.
+        </p>
+        <div class="inline">
+          <span id="stage" class="stage"></span>
+          <button id="stage-reset" type="button">Reset</button>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

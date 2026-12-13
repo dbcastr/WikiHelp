@@ -1,4 +1,4 @@
-//! Live checks against the real Claude API (PLAN steps 7 and 8). They cost money, so they are
+//! Live checks against the real Claude API (PLAN steps 7, 8 and 16). Most cost money, so they are
 //! ignored by default and only run by hand:
 //!
 //! ```text
@@ -6,14 +6,15 @@
 //! ```
 //!
 //! They need `ANTHROPIC_API_KEY` and the fixture database (`cargo run -p ingest -- --fixture`);
-//! set `WIKIHELP_DB` to use another database. Each test makes one to three Haiku calls.
+//! set `WIKIHELP_DB` to use another database. Each answer test makes one to three Haiku calls;
+//! the key check uses the free list-models endpoint (step 16).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use answer::{AnswererConfig, ClaudeConfig, HttpClaude, WikiAnswerer, WikiRetriever};
 use wikihelp_core::paths::{DEV_DATA_DIR, FIXTURE_DB_FILE};
-use wikihelp_core::{Answerer, QuestionKind};
+use wikihelp_core::{Answerer, Error, QuestionKind};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -116,4 +117,21 @@ async fn says_it_does_not_know() {
     println!("{answer:#?}");
     assert!(!answer.found);
     assert!(answer.sources.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "live API"]
+async fn key_check_accepts_the_real_key_and_rejects_a_bogus_one() {
+    let key =
+        std::env::var("ANTHROPIC_API_KEY").expect("set ANTHROPIC_API_KEY to run the live tests");
+    // No stored key: check_key uses only the key it is given.
+    let claude = HttpClaude::new(ClaudeConfig::default(), None).unwrap();
+    claude.check_key(&key).await.unwrap();
+
+    let err = claude
+        .check_key("sk-ant-api03-not-a-real-key")
+        .await
+        .unwrap_err();
+    println!("{err:?}");
+    assert!(matches!(err, Error::Api { status: 401, .. }), "{err:?}");
 }

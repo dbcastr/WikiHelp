@@ -144,6 +144,38 @@ impl HttpClaude {
         &self.config
     }
 
+    /// Checks `key` (not the stored one) against `GET {base_url}/v1/models?limit=1`. Free: no
+    /// tokens are billed. Does not change the stored key.
+    ///
+    /// The key is trimmed; an empty key fails with `Error::MissingKey("Claude")` without
+    /// sending anything. An error status (401 for a rejected key) is `Error::Api`; a request
+    /// that cannot be sent or times out is `Error::Offline`. Never retried.
+    pub async fn check_key(&self, key: &str) -> Result<()> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(Error::MissingKey("Claude"));
+        }
+        let url = format!(
+            "{}/v1/models?limit=1",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let response = self
+            .http
+            .get(&url)
+            .header("x-api-key", key)
+            .header("anthropic-version", &self.config.api_version)
+            .send()
+            .await
+            .map_err(offline)?;
+        let status = response.status().as_u16();
+        let bytes = response.bytes().await.map_err(offline)?;
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(api_error(status, &bytes))
+        }
+    }
+
     /// The JSON body sent to `/v1/messages`.
     pub fn body(&self, request: &ClaudeRequest) -> Value {
         let messages: Vec<Value> = request
@@ -246,11 +278,7 @@ impl ClaudeClient for HttpClaude {
                 tokio::time::sleep(Duration::from_secs_f64(wait)).await;
                 continue;
             }
-            return Err(Error::Api {
-                service: "Claude",
-                status,
-                message: error_message(&bytes),
-            });
+            return Err(api_error(status, &bytes));
         }
     }
 }
@@ -285,6 +313,15 @@ fn parse_response(bytes: &[u8]) -> Result<ClaudeResponse> {
         text,
         stop_reason: r.stop_reason,
     })
+}
+
+/// `Error::Api` for an error status, with the message read from the error body.
+fn api_error(status: u16, bytes: &[u8]) -> Error {
+    Error::Api {
+        service: "Claude",
+        status,
+        message: error_message(bytes),
+    }
 }
 
 /// The `error.message` of an API error body, or the start of the raw body.
@@ -487,5 +524,86 @@ mod tests {
         let body = HttpClaude::new(config, None).unwrap().body(&request());
         assert_eq!(body["thinking"]["type"], "disabled");
         assert!(body["output_config"].get("effort").is_none());
+    }
+
+    const MODELS_BODY: &str = r#"{"data":[{"type":"model","id":"claude-haiku-5-5",
+        "display_name":"Claude Haiku 5.5","created_at":"2026-10-01T00:00:00Z"}],
+        "has_more":true,"first_id":"claude-haiku-5-5","last_id":"claude-haiku-5-5"}"#;
+
+    #[tokio::test]
+    async fn check_key_lists_one_model_with_the_given_key() {
+        let (url, rx) = serve(vec![(200, "", MODELS_BODY.into())]);
+        // The stored key must not be used, and the given one is trimmed.
+        let c = client(&url, Some("stored-key"));
+        c.check_key("  new-key\n").await.unwrap();
+
+        let got = rx.recv().unwrap();
+        assert!(
+            got.head.starts_with("get /v1/models?limit=1 "),
+            "{}",
+            got.head
+        );
+        assert!(got.head.contains("x-api-key: new-key\r\n"), "{}", got.head);
+        assert!(!got.head.contains("stored-key"), "{}", got.head);
+        assert!(got.head.contains("anthropic-version: 2026-10-21"));
+        assert_eq!(got.body, Value::Null, "a GET has no body");
+    }
+
+    #[tokio::test]
+    async fn check_key_rejected_key_is_api_error() {
+        let body = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_1"}"#;
+        let (url, _rx) = serve(vec![(401, "", body.into())]);
+        // Works without a stored key.
+        let err = client(&url, None).check_key("sk-bad").await.unwrap_err();
+        match err {
+            Error::Api {
+                service,
+                status,
+                message,
+            } => {
+                assert_eq!((service, status), ("Claude", 401));
+                assert_eq!(message, "authentication_error: invalid x-api-key");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn check_key_does_not_retry() {
+        let overloaded = r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#;
+        let (url, rx) = serve(vec![
+            (529, "retry-after: 0\r\n", overloaded.into()),
+            (200, "", MODELS_BODY.into()),
+        ]);
+        let err = client(&url, None).check_key("k").await.unwrap_err();
+        assert!(matches!(err, Error::Api { status: 529, .. }), "{err:?}");
+        assert_eq!(rx.try_iter().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn check_key_unreachable_server_is_offline() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let err = client(&format!("http://127.0.0.1:{port}"), None)
+            .check_key("k")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Offline(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn check_key_empty_key_is_missing_and_nothing_is_sent() {
+        let (url, rx) = serve(vec![(200, "", MODELS_BODY.into())]);
+        // A stored key is no fallback: the given key is what gets checked.
+        let c = client(&url, Some("stored-key"));
+        for key in ["", "  \t\r\n"] {
+            let err = c.check_key(key).await.unwrap_err();
+            assert!(matches!(err, Error::MissingKey("Claude")), "{err:?}");
+        }
+        // The server reports a request before answering it, so one would already be here.
+        assert!(rx.try_recv().is_err(), "a request was sent");
     }
 }

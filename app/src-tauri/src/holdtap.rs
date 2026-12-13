@@ -17,6 +17,8 @@
 //! The machine has no clock of its own: callers pass the time of each event, and `tick` when
 //! `deadline` passes. Tests drive it with made-up `Instant`s.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Longest recording, counted from key-down. A recording that reaches it is discarded, never
@@ -35,6 +37,30 @@ pub fn hold_threshold(hold_threshold_ms: u32) -> (Duration, bool) {
     let wanted = Duration::from_millis(u64::from(hold_threshold_ms));
     let hold = wanted.clamp(MIN_HOLD, MAX_HOLD);
     (hold, hold != wanted)
+}
+
+/// The hold threshold, shared between the settings screen (which changes it) and the hotkey
+/// thread (which reads it at each new press). Clones share the value.
+#[derive(Debug, Clone)]
+pub struct HoldSetting(Arc<AtomicU64>);
+
+impl HoldSetting {
+    pub fn new(hold: Duration) -> Self {
+        Self(Arc::new(AtomicU64::new(millis(hold))))
+    }
+
+    pub fn get(&self) -> Duration {
+        Duration::from_millis(self.0.load(Ordering::Relaxed))
+    }
+
+    /// Takes effect from the next press.
+    pub fn set(&self, hold: Duration) {
+        self.0.store(millis(hold), Ordering::Relaxed);
+    }
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +99,8 @@ enum State {
 #[derive(Debug)]
 pub struct HoldTap {
     hold: Duration,
+    /// The longest recording asked for; `max_recording` is this, but never under `hold`.
+    max_recording_wanted: Duration,
     max_recording: Duration,
     state: State,
 }
@@ -85,8 +113,19 @@ impl HoldTap {
     pub fn with_max_recording(hold: Duration, max_recording: Duration) -> Self {
         Self {
             hold,
+            max_recording_wanted: max_recording,
             max_recording: max_recording.max(hold),
             state: State::Idle,
+        }
+    }
+
+    /// Changes the hold threshold (the settings screen). Only between presses: a press in
+    /// progress keeps the threshold it started with, so it can't turn from a tap into a hold
+    /// halfway through.
+    pub fn set_hold(&mut self, hold: Duration) {
+        if self.state == State::Idle {
+            self.hold = hold;
+            self.max_recording = self.max_recording_wanted.max(hold);
         }
     }
 
@@ -427,5 +466,36 @@ mod tests {
             out,
             vec![START, TAP, START, LISTEN, FINISH, START, TAP, START, TAP]
         );
+    }
+
+    #[test]
+    fn a_new_threshold_applies_from_the_next_press() {
+        let t0 = Instant::now();
+        let mut m = HoldTap::new(HOLD);
+        // Changed mid-press: this press keeps 300 ms, so 400 ms is a hold.
+        let mut out = run(&mut m, t0, &[(0, true)]);
+        m.set_hold(Duration::from_millis(600));
+        out.extend(run(&mut m, t0, &[(400, false)]));
+        assert_eq!(out, vec![START, LISTEN, FINISH]);
+        // The next press uses 600 ms: 400 ms is now a tap, 700 ms a hold.
+        m.set_hold(Duration::from_millis(600));
+        let out = run(&mut m, t0, &[(1_000, true), (1_400, false)]);
+        assert_eq!(out, vec![START, TAP]);
+        let out = run(&mut m, t0, &[(2_000, true), (2_700, false)]);
+        assert_eq!(out, vec![START, LISTEN, FINISH]);
+
+        // A threshold above the recording cap raises the cap with it.
+        let mut m = HoldTap::with_max_recording(HOLD, Duration::from_millis(500));
+        m.set_hold(Duration::from_millis(800));
+        m.key_down(t0);
+        assert_eq!(m.deadline(), Some(t0 + Duration::from_millis(800)));
+    }
+
+    #[test]
+    fn the_shared_setting_is_seen_by_every_clone() {
+        let setting = HoldSetting::new(HOLD);
+        let reader = setting.clone();
+        setting.set(Duration::from_millis(450));
+        assert_eq!(reader.get(), Duration::from_millis(450));
     }
 }

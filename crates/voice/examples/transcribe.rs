@@ -65,7 +65,7 @@ fn main() {
         .expect("load VAD model");
     let vad_ms = started.elapsed().as_millis();
     println!(
-        "model {} on {} | load + warm-up {load_ms} ms, VAD {vad_ms} ms | prompt {} tokens",
+        "model {} on {} | load (+ warm-up on a GPU) {load_ms} ms, VAD {vad_ms} ms | prompt {} tokens",
         model.name(),
         t.backend(),
         t.prompt_tokens()

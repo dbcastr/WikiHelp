@@ -10,6 +10,8 @@
 //!   $env:VK_DRIVER_FILES = 'C:\nonexistent\no_icd.json'; $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
 //!   cargo run -p voice --example transcribe -- crates\voice\tests\fixtures\zenith.wav
 //! It must print "on CPU" and the transcript instead of aborting.
+//!
+//! A PC with no Vulkan loader at all is `no_vulkan_loader.rs`.
 
 mod common;
 

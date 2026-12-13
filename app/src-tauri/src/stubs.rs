@@ -27,16 +27,17 @@ pub fn services() -> Services {
         delay: Duration::from_millis(1_200),
         stage: Mutex::new(None),
     });
-    Services {
-        recorder: Arc::new(SilentRecorder::default()),
-        speech: Slot::ready(Arc::new(SpeechModel {
+    Services::new(
+        Arc::new(SilentRecorder::default()),
+        Slot::ready(Arc::new(SpeechModel {
             transcriber: Arc::new(CannedTranscriber::default()),
             backend: "stub".into(),
+            on_cpu: false,
         })),
-        answerer: Slot::ready(answerer),
-        speaker: Arc::new(NoSpeaker),
-        voice: None,
-    }
+        Slot::ready(answerer),
+        Arc::new(NoSpeaker),
+        None,
+    )
 }
 
 const TERRA_BLADE: &str = "How do I craft the Terra Blade?";

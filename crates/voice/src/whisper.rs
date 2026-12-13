@@ -1,8 +1,9 @@
 //! Local speech to text with whisper.cpp (PLAN step 13).
 //!
 //! One binary for every PC: whisper.cpp is built with the Vulkan backend, which runs on NVIDIA,
-//! AMD and Intel GPUs. If Vulkan has no usable GPU, or loading or warming up on the GPU fails,
-//! or the user forces CPU mode, the same model runs on the CPU instead.
+//! AMD and Intel GPUs. If the Vulkan loader is not installed (see `vulkan_loader.rs`), Vulkan
+//! has no usable GPU, loading or warming up on the GPU fails, or the user forces CPU mode, the
+//! same model runs on the CPU instead.
 //!
 //! Before Whisper sees a clip, two gates decide whether anyone spoke: a level check (silence)
 //! and the Silero voice-activity model (noise, clicks, hum). Whisper turns non-speech into
@@ -21,7 +22,7 @@ use whisper_rs::{
 use wikihelp_core::{AudioClip, Error, Result, Transcriber, WHISPER_SAMPLE_RATE, WhisperModel};
 
 use crate::models::ModelFile;
-use crate::{audio, vocabulary};
+use crate::{audio, cpu_load, vocabulary};
 
 /// A Vulkan GPU whisper.cpp can use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,8 @@ static NATIVE_SETUP: Mutex<()> = Mutex::new(());
 
 /// `true` if ggml's Vulkan backend started. Call with [`NATIVE_SETUP`] held.
 ///
+/// After [`crate::disable_vulkan`], or without the Vulkan loader
+/// ([`crate::vulkan_loader_present`]), it returns `false` at once.
 /// Without a usable driver (a VM, the Basic Display Adapter, an old integrated GPU, a Vulkan
 /// 1.1 loader), ggml's Vulkan start-up throws a C++ exception. Reached through
 /// `whisper_rs::vulkan::list_devices` it would cross into Rust and abort the process.
@@ -44,13 +47,17 @@ static NATIVE_SETUP: Mutex<()> = Mutex::new(());
 /// failed start-up is retried (and caught) on every call; a successful one is kept for the
 /// process, so later calls return at once.
 fn vulkan_started() -> bool {
+    // Disabled first: then the loader is not even loaded.
+    if crate::vulkan_disabled() || !crate::vulkan_loader_present() {
+        return false;
+    }
     // SAFETY: takes no arguments and returns a pointer to a static or null; C++ exceptions are
     // caught inside.
     unsafe { !whisper_rs_sys::ggml_backend_vk_reg().is_null() }
 }
 
-/// The Vulkan GPUs whisper.cpp sees, discrete before integrated. Empty without a usable
-/// Vulkan driver.
+/// The Vulkan GPUs whisper.cpp sees, discrete before integrated. Empty without the Vulkan
+/// loader or a usable Vulkan driver.
 pub fn gpus() -> Vec<GpuInfo> {
     let _setup = lock(&NATIVE_SETUP);
     if !vulkan_started() {
@@ -167,10 +174,10 @@ pub struct WhisperTranscriber {
 
 impl WhisperTranscriber {
     /// Loads `model` and, if present, the voice-activity model from `models_dir` (as downloaded
-    /// by [`crate::download_model`]), warmed up so the first question is fast. Without the
+    /// by [`crate::download_model`]), ready for a fast first question. Without the
     /// voice-activity model it still works, with only the silence check, and warns once on
-    /// stderr. Takes about half a second on a GPU with a warm driver cache; the very first run
-    /// on a PC can take 15 s while the driver compiles its shaders.
+    /// stderr. Takes about half a second on a GPU with a warm driver cache (the very first run
+    /// on a PC can take 15 s while the driver compiles its shaders) and about 0.2 s on the CPU.
     pub fn open(models_dir: &Path, model: WhisperModel, force_cpu: bool) -> Result<Self> {
         static NO_VAD: Once = Once::new();
         let mut t = Self::load(&ModelFile::for_model(model).path(models_dir), force_cpu)?;
@@ -182,9 +189,13 @@ impl WhisperTranscriber {
         Ok(t)
     }
 
-    /// Loads a Whisper model file, without the voice-activity model, and warms it up. Uses the
-    /// GPU whisper.cpp picks unless `force_cpu` is set or there is none; if loading or warming
-    /// up on the GPU fails, loads on the CPU instead. [`Self::backend`] tells which.
+    /// Loads a Whisper model file, without the voice-activity model. Uses the GPU whisper.cpp
+    /// picks, warmed up, unless `force_cpu` is set or there is none; if loading or warming up on
+    /// the GPU fails, loads on the CPU instead. [`Self::backend`] tells which.
+    ///
+    /// A CPU load is not warmed up: its first transcription is as fast as later ones (measured
+    /// 1.07–1.14 s against 1.05 s for base.en), and a warm-up decode with every core busy (an
+    /// ongoing build, say) took up to a minute, since ggml's CPU threads spin-wait for each other.
     pub fn load(model_path: &Path, force_cpu: bool) -> Result<Self> {
         static GPU_FAILED: Once = Once::new();
         if !model_path.is_file() {
@@ -201,7 +212,7 @@ impl WhisperTranscriber {
                 }),
             }
         }
-        Self::load_on(model_path, Backend::Cpu).and_then(Self::warmed)
+        Self::load_on(model_path, Backend::Cpu)
     }
 
     fn load_on(model_path: &Path, backend: Backend) -> Result<Self> {
@@ -256,15 +267,17 @@ impl WhisperTranscriber {
         Ok(())
     }
 
-    /// Sets the number of CPU threads whisper.cpp uses (default: see `default_threads`).
+    /// Sets the most CPU threads whisper.cpp uses (default: see `default_threads`). On the CPU a
+    /// transcription uses fewer while other programs keep the CPUs busy (see `cpu_load.rs`).
     pub fn with_threads(mut self, threads: usize) -> Self {
         self.threads = threads.clamp(1, 64) as c_int;
         self
     }
 
-    /// Runs one throwaway transcription so the first real question doesn't pay for one-time
-    /// setup (Vulkan compiles its shader pipelines on first use; the driver caches them), and so
-    /// a GPU that loads but can't compute is caught while the CPU is still an option.
+    /// Runs one throwaway transcription on the GPU so the first real question doesn't pay for
+    /// one-time setup (Vulkan compiles its shader pipelines on first use; the driver caches
+    /// them), and so a GPU that loads but can't compute is caught while the CPU is still an
+    /// option.
     fn warmed(self) -> Result<Self> {
         let samples: Vec<f32> = (0..WHISPER_SAMPLE_RATE)
             .map(|i| 0.05 * (i as f32 * 0.1).sin())
@@ -323,10 +336,23 @@ impl WhisperTranscriber {
         self.decode(samples, use_vocabulary)
     }
 
+    /// Threads for the next decode. On the CPU, at most the idle logical CPUs minus one, as
+    /// measured over the last 50 ms or so, from key-up ([`cpu_load`]): ggml's threads spin-wait
+    /// for each other, so more threads than free CPUs makes a decode many times slower. Where
+    /// the load can't be read, and on a GPU, the set number.
+    fn decode_threads(&self) -> c_int {
+        match self.backend {
+            Backend::Cpu => cpu_load::idle_fraction().map_or(self.threads, |idle| {
+                cpu_load::threads_for_load(self.threads, logical_cpus(), idle)
+            }),
+            Backend::Gpu(_) => self.threads,
+        }
+    }
+
     /// Runs Whisper on the samples, without the speech gates.
     fn decode(&self, samples: &[f32], use_vocabulary: bool) -> Result<String> {
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 5 });
-        params.set_n_threads(self.threads);
+        params.set_n_threads(self.decode_threads());
         // The encoder always reads a full 30 s window: trimming it (`set_audio_ctx`) to the
         // clip length was tried and truncated or looped most transcripts.
         params.set_translate(false);
@@ -369,7 +395,12 @@ impl Transcriber for WhisperTranscriber {
 
 /// Threads for whisper.cpp on this PC; see [`threads_for`].
 fn default_threads() -> c_int {
-    threads_for(std::thread::available_parallelism().map_or(4, |n| n.get()))
+    threads_for(logical_cpus())
+}
+
+/// Logical CPUs this process can use.
+fn logical_cpus() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
 }
 
 /// Leaves two logical CPUs to Terraria and the system, and uses at most 8: on a

@@ -19,6 +19,8 @@ publish = false
 [workspace.dependencies]
 wikihelp-core = { path = "crates/core" }
 wiki = { path = "crates/wiki" }
+# The app takes the library only; the `ingest` binary's default `cli` feature adds clap/anyhow.
+ingest = { path = "crates/ingest", default-features = false }
 answer = { path = "crates/answer" }
 voice = { path = "crates/voice" }
 

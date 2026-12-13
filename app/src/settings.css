@@ -1,0 +1,339 @@
+/* The settings window: a sidebar of sections, one section shown at a time. Follows the
+   system's light or dark mode. */
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f7;
+  --panel: #ffffff;
+  --text: #1b1b1f;
+  --muted: #5f6068;
+  --line: #d9d9de;
+  --accent: #2563eb;
+  --accent-text: #ffffff;
+  --side: #ececef;
+  --ok: #15803d;
+  --busy: #4b5563;
+  --warning: #a16207;
+  --error: #b91c1c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c20;
+    --panel: #26262b;
+    --text: #ececf0;
+    --muted: #a3a3ad;
+    --line: #3a3a42;
+    --accent: #5b8def;
+    --accent-text: #ffffff;
+    --side: #232328;
+    --ok: #4ade80;
+    --busy: #b4b4bd;
+    --warning: #facc15;
+    --error: #f87171;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  display: flex;
+  font-family: "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text);
+  background: var(--bg);
+}
+
+.sidebar {
+  flex: 0 0 168px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 16px 8px;
+  background: var(--side);
+  border-right: 1px solid var(--line);
+}
+
+.sidebar button {
+  text-align: left;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.sidebar button:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.sidebar button[aria-current="page"] {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+main {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 28px 32px;
+}
+
+section {
+  max-width: 640px;
+}
+
+h1 {
+  margin: 0 0 12px;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+h2 {
+  margin: 24px 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+p {
+  margin: 6px 0;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 12px 16px;
+  align-items: center;
+  margin: 12px 0;
+}
+
+.grid > .label {
+  color: var(--muted);
+}
+
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hint {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.hint:empty {
+  display: none;
+}
+
+.note,
+.banner {
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.banner {
+  max-width: 640px;
+  margin: 0 0 16px;
+}
+
+.banner.error {
+  color: var(--error);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+button {
+  padding: 5px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="number"],
+select {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+input[type="text"],
+select {
+  min-width: 240px;
+}
+
+input[type="number"] {
+  width: 90px;
+}
+
+input[type="range"] {
+  width: 260px;
+  accent-color: var(--accent);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--accent);
+}
+
+input:invalid,
+input.invalid {
+  border-color: var(--error);
+}
+
+.color input[type="color"] {
+  width: 40px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.color input[type="text"] {
+  min-width: 0;
+  width: 140px;
+}
+
+output,
+.unit {
+  min-width: 56px;
+  color: var(--muted);
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.radios {
+  display: flex;
+  gap: 20px;
+}
+
+.keycap {
+  display: inline-block;
+  min-width: 40px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-bottom-width: 3px;
+  border-radius: 6px;
+  background: var(--panel);
+  font: 600 15px "Segoe UI", sans-serif;
+  text-align: center;
+}
+
+.keycap.capturing {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.path {
+  word-break: break-all;
+  font-family: Consolas, monospace;
+  font-size: 13px;
+}
+
+.stage {
+  font-weight: 600;
+}
+
+.stage.none {
+  font-weight: normal;
+  color: var(--muted);
+}
+
+/* Status lines: "Ready, on the GPU", "Downloading speech model… 45%", errors. */
+.line,
+.lines li {
+  margin: 6px 0;
+  font-size: 13px;
+}
+
+.line:empty {
+  display: none;
+}
+
+.lines {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tone-ok {
+  color: var(--ok);
+}
+
+.tone-busy {
+  color: var(--busy);
+}
+
+.tone-warning {
+  color: var(--warning);
+}
+
+.tone-error {
+  color: var(--error);
+}
+
+/* API key cards. */
+.key {
+  margin: 16px 0;
+  padding: 4px 16px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.key h2 {
+  margin-top: 12px;
+  margin-bottom: 0;
+}
+
+.key .masked {
+  font-family: Consolas, monospace;
+}
+
+.key input[type="password"] {
+  flex: 1;
+  min-width: 260px;
+}

@@ -155,6 +155,8 @@ impl Recorder for MicRecorder {
             return Err(Error::Audio(format!("microphone stream failed: {error}")));
         }
         let samples = audio::resample(samples, sample_rate, WHISPER_SAMPLE_RATE)?;
+        // Key-up: a CPU transcription of this clip measures the load from here (cpu_load.rs).
+        crate::cpu_load::mark();
         Ok(AudioClip {
             samples,
             sample_rate: WHISPER_SAMPLE_RATE,
@@ -394,7 +396,12 @@ mod tests {
         assert!(rec.is_recording());
         assert_eq!(rec.recorded_ms(), 1_500);
         assert_eq!(open.load(Ordering::SeqCst), 1);
+        #[cfg(windows)]
+        let before_stop = std::time::Instant::now();
         let clip = rec.stop().unwrap();
+        // Key-up starts the CPU-load reading for this clip's transcription.
+        #[cfg(windows)]
+        assert!(crate::cpu_load::marked_since(before_stop));
         assert_eq!(open.load(Ordering::SeqCst), 0);
         assert!(!rec.is_recording());
         assert_eq!(rec.recorded_ms(), 0);

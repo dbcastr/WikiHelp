@@ -25,6 +25,11 @@
 //!   talk key does and the hook has not been passing it on, the hook missed it (Windows removed
 //!   it). The hook is then reinstalled. The same goes for a press we are swallowing whose key
 //!   shows as down while the hook sees no keys at all: it is getting past a dead or blind hook.
+//!   While a press is swallowed, a key that shows as down with the hook still seeing key events
+//!   is left alone: that is a twin with the same virtual key (NumpadEnter while Enter is the
+//!   talk key), whose repeats reach the live hook. (Not covered: a twin held still for over
+//!   1.5 s after another key stopped its repeats looks like a dead hook; the press is then
+//!   dropped and the hook reinstalled, which costs that one question.)
 //!
 //! A press we swallow whose key-up is lost is dropped, never finished: by the watchdog above, or
 //! at the next key-down, which comes too long after the last one to be an auto-repeat. The
@@ -47,8 +52,9 @@ use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM}
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    GetCurrentThread, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority,
+    THREAD_PRIORITY_HIGHEST,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -58,8 +64,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT,
-    LLKHF_EXTENDED, LLKHF_UP, MSG, SetTimer, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_TIMER,
+    LLKHF_EXTENDED, LLKHF_UP, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_TIMER, WM_USER,
 };
 
 use crate::controller::HookEvent;
@@ -109,6 +116,10 @@ static LAST_HOOK_TICK: AtomicU32 = AtomicU32::new(0);
 static LAST_TALK_TIME: AtomicU32 = AtomicU32::new(0);
 /// The installed hook, so the watchdog can replace it.
 pub(crate) static HOOK: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// Id of the hook thread once its message queue exists; 0 before.
+static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
+/// Posted to the hook thread by `set_key`; `wParam` is the new key's packed scan code.
+const WM_SET_KEY: u32 = WM_APP + 1;
 
 /// How often the timer re-checks the foreground window and the watchdog checks that the hook is
 /// still receiving the talk key.
@@ -121,21 +132,49 @@ const PASSED_RECENTLY_MS: u32 = 1_500;
 /// A key event claiming to be older than this has a bogus time; "now" is used instead.
 const MAX_EVENT_AGE: Duration = Duration::from_secs(5);
 
-/// Changes the talk key. Takes effect on the next keystroke.
+/// Changes the talk key (the settings screen). Takes effect on the next keystroke. A press of
+/// the old key that is in progress is dropped: the controller is sent `Reset`, which cancels
+/// its recording, and its key-up, no longer the talk key, passes through to the window.
+///
+/// Once the hook runs, the change is posted to the hook thread and made there between two
+/// hook callbacks, so a callback never sees half of it.
 pub fn set_key(key: ScanKey) {
+    let thread = HOOK_THREAD.load(Ordering::Relaxed);
+    // SAFETY: posting a plain message to our own thread's queue; fails harmlessly if it's gone.
+    if thread != 0 && unsafe { PostThreadMessageW(thread, WM_SET_KEY, key.0 as usize, 0) } != 0 {
+        return;
+    }
+    // Before the hook thread exists (`install`), or if it no longer takes messages.
+    retarget(key);
+}
+
+/// Makes `key` the talk key and forgets the press in progress, swallowed or passing. On the
+/// hook thread once it runs (see `set_key`).
+fn retarget(key: ScanKey) {
     TARGET.store(key.0, Ordering::Relaxed);
     LAST_VK.store(0, Ordering::Relaxed);
+    LAST_TALK_TIME.store(0, Ordering::Relaxed);
+    SWALLOWING.store(false, Ordering::Relaxed);
+    PASSING.store(false, Ordering::Relaxed);
+    // As for a new hook (`set_hook`): the new key may well be down right now (it was just
+    // pressed in the settings window to choose it). That press went down before it was the
+    // talk key, so it is the window's, and its repeats are about to pass through; it is not a
+    // key the hook missed.
+    // SAFETY: GetTickCount has no preconditions.
+    LAST_PASSED_TICK.store(unsafe { GetTickCount() }, Ordering::Relaxed);
+    send(HookEvent::Reset);
 }
 
 /// Installs the hook on its own thread and returns once it is in place. Presses of `key` that
 /// are ours (see `Scope`) are swallowed and sent to `events`; every other key, and the talk key
 /// in other windows or with a modifier, passes through untouched.
 pub fn install(key: ScanKey, scope: Scope, events: Sender<HookEvent>) -> Result<(), String> {
-    set_key(key);
     ANY_WINDOW.store(scope == Scope::AnyWindow, Ordering::Relaxed);
     EVENTS
         .set(events)
         .map_err(|_| "the keyboard hook is already installed".to_string())?;
+    // No hook thread yet: set here (its `Reset` finds no press, so it does nothing).
+    set_key(key);
 
     let (ready_tx, ready_rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -191,10 +230,29 @@ pub fn install(key: ScanKey, scope: Scope, events: Sender<HookEvent>) -> Result<
             let mut watchdog = Watchdog::default();
             // SAFETY: MSG is plain data; GetMessageW fills it.
             let mut msg: MSG = unsafe { std::mem::zeroed() };
+            // Makes sure this thread has a message queue before `set_key` posts to it.
+            // SAFETY: peeks (without removing) a message range nobody sends.
+            unsafe {
+                PeekMessageW(
+                    &mut msg,
+                    std::ptr::null_mut(),
+                    WM_USER,
+                    WM_USER,
+                    PM_NOREMOVE,
+                )
+            };
+            // SAFETY: GetCurrentThreadId has no preconditions.
+            HOOK_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
             while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
                 if msg.message == WM_TIMER && msg.hwnd.is_null() {
                     refresh_foreground();
                     watchdog.check();
+                    continue;
+                }
+                if msg.message == WM_SET_KEY && msg.hwnd.is_null() {
+                    retarget(ScanKey(msg.wParam as u32));
+                    // A missed press of the old key is not one of the new key's.
+                    watchdog = Watchdog::default();
                     continue;
                 }
                 unsafe {
@@ -202,6 +260,7 @@ pub fn install(key: ScanKey, scope: Scope, events: Sender<HookEvent>) -> Result<
                     DispatchMessageW(&msg);
                 }
             }
+            HOOK_THREAD.store(0, Ordering::Relaxed);
             let hook = HOOK.swap(std::ptr::null_mut(), Ordering::Relaxed);
             unsafe { UnhookWindowsHookEx(hook) };
         })
@@ -1080,6 +1139,84 @@ mod tests {
         assert_eq!(verdict(still_held, &mut waiting), Verdict::Fine);
         assert_eq!(verdict(IDLE, &mut waiting), Verdict::Fine);
         assert!(!waiting);
+    }
+
+    #[test]
+    fn watchdog_leaves_a_twin_key_alone_through_a_whole_hold() {
+        // Step 16 carry-over: no false reinstall while a press is swallowed. Enter is the talk
+        // key and held (swallowed, never shown as down). At 400 ms NumpadEnter, its twin, goes
+        // down: VK_RETURN shows as down. Its first repeat comes after the keyboard delay (up to
+        // 1 s), then every 33 ms, all through the live hook. Checks run every 250 ms.
+        let mut waiting = false;
+        let twin_down_at = 400;
+        let first_repeat = twin_down_at + 1_000;
+        for now in (0..6_000).step_by(WATCHDOG_MS as usize) {
+            let twin_down = now >= twin_down_at;
+            let last_hook_event = if now < first_repeat {
+                // Enter's own key-down at 0, then the twin's key-down.
+                if twin_down { twin_down_at } else { 0 }
+            } else {
+                now - (now - first_repeat) % 33
+            };
+            let seen = Seen {
+                async_down: twin_down,
+                swallowing: true,
+                passing: false,
+                ms_since_passed: now,
+                ms_since_hook_event: now - last_hook_event,
+            };
+            assert_eq!(verdict(seen, &mut waiting), Verdict::Fine, "at {now} ms");
+        }
+        assert!(!waiting);
+    }
+
+    #[test]
+    fn set_key_drops_a_press_in_progress() {
+        // The only test that touches the hook's statics. No hook thread runs in tests, so
+        // `set_key` changes them here and now.
+        let (tx, rx) = mpsc::channel();
+        EVENTS.set(tx).expect("no other test sets EVENTS");
+        SWALLOWING.store(true, Ordering::Relaxed);
+        PASSING.store(true, Ordering::Relaxed);
+        LAST_VK.store(0xC0, Ordering::Relaxed);
+        LAST_TALK_TIME.store(1_234, Ordering::Relaxed);
+        // SAFETY: GetTickCount has no preconditions.
+        let now = || unsafe { GetTickCount() };
+        // The old key last passed through a minute ago.
+        LAST_PASSED_TICK.store(now().wrapping_sub(60_000), Ordering::Relaxed);
+        let f8 = ScanKey::from_code("F8").unwrap();
+        set_key(f8);
+        assert_eq!(TARGET.load(Ordering::Relaxed), f8.0);
+        assert!(!SWALLOWING.load(Ordering::Relaxed));
+        assert!(!PASSING.load(Ordering::Relaxed));
+        assert_eq!(LAST_VK.load(Ordering::Relaxed), 0);
+        assert_eq!(LAST_TALK_TIME.load(Ordering::Relaxed), 0);
+        assert_eq!(rx.try_recv(), Ok(HookEvent::Reset));
+        assert!(rx.try_recv().is_err(), "one reset");
+
+        // F8 was just pressed in the settings window to choose it, and is still down. Until its
+        // first repeat (up to the 1 s keyboard delay) the watchdog must not take it for a key
+        // the hook missed, which would reinstall the hook for nothing.
+        let since_passed = now().wrapping_sub(LAST_PASSED_TICK.load(Ordering::Relaxed));
+        assert!(
+            since_passed < 1_000,
+            "stamped at set_key: {since_passed} ms"
+        );
+        let mut waiting = false;
+        for check_at in [0, WATCHDOG_MS, 1_000] {
+            let still_down = Seen {
+                async_down: true,
+                swallowing: false,
+                passing: false,
+                ms_since_passed: since_passed + check_at,
+                ms_since_hook_event: since_passed + check_at,
+            };
+            assert_eq!(
+                verdict(still_down, &mut waiting),
+                Verdict::Fine,
+                "{check_at} ms after set_key"
+            );
+        }
     }
 
     const VK_OEM_3: u32 = 0xC0;

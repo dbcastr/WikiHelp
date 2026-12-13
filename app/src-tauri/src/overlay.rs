@@ -182,53 +182,112 @@ pub trait Surface: Send + Sync + 'static {
     fn set_visible(&self, visible: bool);
 }
 
+/// What the surface shows: the model, or a preview over it.
+#[derive(Debug, Default)]
+struct Shown {
+    seq: u64,
+    /// Sample content shown while the settings screen is open (see `Overlay::set_preview`).
+    preview: Option<Content>,
+    /// The content and visibility last pushed to the surface.
+    content: Option<Content>,
+    visible: bool,
+}
+
 /// An `OverlayModel` connected to a `Surface`.
+///
+/// While the settings screen is open, a preview (a sample question and answer) can be shown in
+/// place of the model, so style and placement changes are visible. The preview never touches
+/// the model: when it ends, the overlay is back to what it was (hidden, or the last answer).
+/// Any real change (a press past the threshold, a question, a message) ends the preview at
+/// once and shows the real overlay.
 pub struct Overlay<S> {
-    state: Mutex<(OverlayModel, u64)>,
+    state: Mutex<(OverlayModel, Shown)>,
     surface: S,
 }
 
 impl<S: Surface> Overlay<S> {
     pub fn new(surface: S) -> Self {
         Self {
-            state: Mutex::new((OverlayModel::default(), 0)),
+            state: Mutex::new((OverlayModel::default(), Shown::default())),
             surface,
         }
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, (OverlayModel, Shown)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Runs `f` on the model, then pushes any change to the surface.
     pub fn with<R>(&self, f: impl FnOnce(&mut OverlayModel) -> R) -> R {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (model, seq) = &mut *guard;
+        let mut guard = self.lock();
+        let (model, shown) = &mut *guard;
         let (old_content, old_visible) = (model.content.clone(), model.visible);
         let result = f(model);
         if model.content != old_content || model.visible != old_visible {
-            *seq += 1;
-            self.surface.render(&View {
-                seq: *seq,
-                visible: model.visible,
-                content: model.content.clone(),
-            });
-            if model.visible != old_visible {
-                self.surface.set_visible(model.visible);
-            }
+            // Real activity takes over from a preview.
+            shown.preview = None;
         }
+        self.push(model, shown);
         result
     }
 
-    /// The current view, for a page that has just loaded.
+    /// Shows `preview` in place of the model (`Some`), or goes back to the model (`None`).
+    pub fn set_preview(&self, preview: Option<Content>) {
+        let mut guard = self.lock();
+        let (model, shown) = &mut *guard;
+        shown.preview = preview;
+        self.push(model, shown);
+    }
+
+    /// Pushes what should be on screen, if it differs from what is.
+    fn push(&self, model: &OverlayModel, shown: &mut Shown) {
+        let (content, visible) = match &shown.preview {
+            Some(preview) => (Some(preview.clone()), true),
+            None => (model.content.clone(), model.visible),
+        };
+        if content == shown.content && visible == shown.visible {
+            return;
+        }
+        shown.seq += 1;
+        self.surface.render(&View {
+            seq: shown.seq,
+            visible,
+            content: content.clone(),
+        });
+        if visible != shown.visible {
+            self.surface.set_visible(visible);
+        }
+        shown.content = content;
+        shown.visible = visible;
+    }
+
+    /// What is on screen, for a page that has just loaded.
     pub fn view(&self) -> View {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.lock();
         View {
-            seq: guard.1,
-            visible: guard.0.visible,
-            content: guard.0.content.clone(),
+            seq: guard.1.seq,
+            visible: guard.1.visible,
+            content: guard.1.content.clone(),
         }
     }
 
     #[cfg(test)]
     pub fn surface(&self) -> &S {
         &self.surface
+    }
+}
+
+/// The sample shown while the settings screen is open: a question, a few lines of answer and
+/// the "Stage saved" note, so every colour and the text size can be judged.
+pub fn preview_sample() -> Content {
+    Content::Answer {
+        question: "I just beat Skeletron, what should I do next?".into(),
+        text: "Explore the Dungeon for a Water Bolt, Muramasa and Cobalt Shield.\n\
+               Free the Mechanic and recruit the Clothier.\n\
+               Fight Queen Bee in the Underground Jungle."
+            .into(),
+        gate: None,
+        stage: Some("Pre-Hardmode, post-Skeletron".into()),
     }
 }
 
@@ -453,6 +512,68 @@ pub mod tests {
             vec![true, false]
         );
         assert_eq!(overlay.view().seq, 4);
+    }
+
+    #[test]
+    fn a_preview_shows_over_a_hidden_overlay_and_closing_it_hides_it_again() {
+        let overlay = Overlay::new(FakeSurface::default());
+        overlay.set_preview(Some(preview_sample()));
+        assert_eq!(overlay.view().content, Some(preview_sample()));
+        assert!(overlay.view().visible);
+        overlay.set_preview(None);
+        assert_eq!(overlay.view().content, None);
+        assert!(!overlay.view().visible);
+        assert_eq!(
+            *overlay.surface().visibility.lock().unwrap(),
+            vec![true, false]
+        );
+    }
+
+    #[test]
+    fn closing_the_preview_puts_back_the_last_answer_hidden_or_shown() {
+        for hidden in [false, true] {
+            let overlay = Overlay::new(FakeSurface::default());
+            overlay.with(|m| {
+                let g = m.start_question();
+                m.update(g, answer("q1"));
+                if hidden {
+                    m.toggle();
+                }
+            });
+            overlay.set_preview(Some(preview_sample()));
+            assert_eq!(overlay.view().content, Some(preview_sample()));
+            overlay.set_preview(None);
+            let view = overlay.view();
+            assert_eq!(view.content, Some(answer("q1")));
+            assert_eq!(view.visible, !hidden);
+            // A tap afterwards works on the real answer.
+            overlay.with(|m| m.toggle());
+            assert_eq!(overlay.view().visible, hidden);
+        }
+    }
+
+    #[test]
+    fn real_activity_ends_the_preview() {
+        let overlay = Overlay::new(FakeSurface::default());
+        overlay.set_preview(Some(preview_sample()));
+        // A tap with nothing to show changes nothing: the preview stays.
+        overlay.with(|m| m.toggle());
+        assert_eq!(overlay.view().content, Some(preview_sample()));
+        // A hold: "Listening…" replaces the preview, which doesn't come back.
+        overlay.with(|m| m.listening());
+        assert_eq!(overlay.view().content, Some(Content::Listening));
+        overlay.with(|m| m.cancel_listening());
+        assert_eq!(overlay.view().content, None);
+        assert!(!overlay.view().visible);
+        let seqs: Vec<u64> = overlay
+            .surface()
+            .renders
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|v| v.seq)
+            .collect();
+        assert_eq!(seqs, vec![1, 2, 3], "every change pushed once, in order");
     }
 
     #[test]

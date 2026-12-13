@@ -2,14 +2,20 @@
 //! its pages in parallel. Results come back in a fixed order, so builds are reproducible.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
-use anyhow::Result;
 use rayon::prelude::*;
 use wiki::{Entry, EntryKind, Page, Zim, parse_page};
+
+use crate::error::{BuildError, Result};
 
 /// Namespace of articles, redirects and assets in ZIM v6.1+ files.
 pub const CONTENT_NS: char = 'C';
 const HTML_MIME: &str = "text/html";
+/// Entries read between two calls of the [`Index::read`] callback.
+const TICK: usize = 1024;
 
 /// The ZIM's directory split into HTML pages and redirects (content namespace only).
 pub struct Index {
@@ -18,10 +24,15 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn read(zim: &Zim) -> Result<Self> {
+    /// Reads every directory entry. `tick` gets the number of entries read so far every
+    /// thousand or so entries; an error from it stops the scan.
+    pub fn read(zim: &Zim, mut tick: impl FnMut(usize) -> Result<()>) -> Result<Self> {
         let mut html = Vec::new();
         let mut redirects = Vec::new();
-        for e in zim.entries() {
+        for (i, e) in zim.entries().enumerate() {
+            if i % TICK == 0 {
+                tick(i)?;
+            }
             let e = e?;
             if e.namespace != CONTENT_NS {
                 continue;
@@ -32,6 +43,7 @@ impl Index {
                 _ => {}
             }
         }
+        tick(zim.entry_count() as usize)?;
         Ok(Self { html, redirects })
     }
 }
@@ -115,67 +127,144 @@ pub fn soft_redirect_stub(bytes: &[u8]) -> bool {
 /// A parsed HTML entry.
 pub struct Parsed {
     pub entry: Entry,
+    /// Size of the raw HTML (for `--survey`).
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))]
     pub html_len: usize,
     pub page: Page,
 }
 
+/// Entries of one cluster: (cluster number, [(blob number, entry)] in blob order).
+type ClusterItems<'a> = (u32, Vec<(u32, &'a Entry)>);
+
+/// `entries` grouped by cluster, in cluster order.
+fn by_cluster(entries: &[Entry]) -> Vec<ClusterItems<'_>> {
+    let mut map: BTreeMap<u32, Vec<(u32, &Entry)>> = BTreeMap::new();
+    for e in entries {
+        if let EntryKind::Content { cluster, blob, .. } = e.kind {
+            map.entry(cluster).or_default().push((blob, e));
+        }
+    }
+    map.into_iter()
+        .map(|(c, mut v)| {
+            v.sort_by_key(|(b, _)| *b);
+            (c, v)
+        })
+        .collect()
+}
+
+/// Number of clusters holding `entries`: the unit of [`for_each_page`]'s progress.
+pub fn cluster_count(entries: &[Entry]) -> usize {
+    by_cluster(entries).len()
+}
+
+/// How often [`for_each_page`] reports progress while it waits for parsing.
+const POLL: Duration = Duration::from_millis(100);
+
 /// Parses `entries` grouped by cluster, `chunk` clusters at a time in parallel, and calls
 /// `sink` for every page in (cluster, blob) order. Pages whose raw bytes fail `keep` are
 /// skipped without parsing.
+///
+/// `progress` gets the number of clusters parsed so far (up to [`cluster_count`]) every
+/// 100 ms and after each batch. Clusters are a better measure of work than pages: libzim
+/// fills each to about the same size, while pages range from a few hundred bytes to most of a
+/// megabyte.
+///
+/// Parsing runs on the rayon pool one batch ahead of `sink`, which runs on the calling thread,
+/// so writing the results overlaps parsing the next batch. Once `cancel` is set, parsing stops
+/// within a page and this returns `Cancelled`; an error from `sink` or `progress` stops it
+/// too.
 pub fn for_each_page(
     zim: &Zim,
     entries: &[Entry],
     chunk: usize,
     keep: impl Fn(&[u8]) -> bool + Sync,
+    cancel: &AtomicBool,
     mut sink: impl FnMut(Parsed) -> Result<()>,
+    mut progress: impl FnMut(usize) -> Result<()>,
 ) -> Result<()> {
-    let mut by_cluster: BTreeMap<u32, Vec<(u32, &Entry)>> = BTreeMap::new();
-    for e in entries {
-        if let EntryKind::Content { cluster, blob, .. } = e.kind {
-            by_cluster.entry(cluster).or_default().push((blob, e));
+    let clusters = by_cluster(entries);
+    let parsed = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        let (tx, rx) = mpsc::sync_channel::<Result<Vec<Parsed>>>(1);
+        let (clusters, keep, parsed) = (&clusters, &keep, &parsed);
+        s.spawn(move || {
+            for group in clusters.chunks(chunk.max(1)) {
+                let batch = parse_batch(zim, group, keep, cancel, parsed);
+                let failed = batch.is_err();
+                // A send fails once the receiver is gone (the sink failed): stop parsing.
+                if tx.send(batch).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        // Returning early drops `rx`, which ends the parsing thread after its current batch.
+        loop {
+            match rx.recv_timeout(POLL) {
+                Ok(batch) => {
+                    for p in batch? {
+                        sink(p)?;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            progress(parsed.load(Ordering::Relaxed))?;
         }
-    }
-    let clusters: Vec<(u32, Vec<(u32, &Entry)>)> = by_cluster
-        .into_iter()
-        .map(|(c, mut v)| {
-            v.sort_by_key(|(b, _)| *b);
-            (c, v)
+        if cancel.load(Ordering::Relaxed) {
+            return Err(BuildError::Cancelled);
+        }
+        Ok(())
+    })
+}
+
+/// Parses the kept pages of a group of clusters in parallel, in (cluster, blob) order. Adds
+/// one to `parsed` as each cluster is done.
+fn parse_batch(
+    zim: &Zim,
+    group: &[ClusterItems],
+    keep: &(impl Fn(&[u8]) -> bool + Sync),
+    cancel: &AtomicBool,
+    parsed: &AtomicUsize,
+) -> Result<Vec<Parsed>> {
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    let per_cluster: Vec<Result<Vec<Parsed>>> = group
+        .par_iter()
+        .map(|(cluster, items)| {
+            if cancelled() {
+                return Err(BuildError::Cancelled);
+            }
+            let data = zim.cluster(*cluster)?;
+            let pages = items
+                .par_iter()
+                .filter_map(|(blob, entry)| {
+                    if cancelled() {
+                        return Some(Err(BuildError::Cancelled));
+                    }
+                    let Some(bytes) = data.blob(*blob) else {
+                        return Some(Err(BuildError::Zim(wiki::ZimError::Format(format!(
+                            "blob {blob} missing from cluster {cluster}"
+                        )))));
+                    };
+                    if !keep(bytes) {
+                        return None;
+                    }
+                    let html = String::from_utf8_lossy(bytes);
+                    Some(Ok(Parsed {
+                        entry: (*entry).clone(),
+                        html_len: bytes.len(),
+                        page: parse_page(&html),
+                    }))
+                })
+                .collect();
+            parsed.fetch_add(1, Ordering::Relaxed);
+            pages
         })
         .collect();
-
-    for group in clusters.chunks(chunk.max(1)) {
-        let parsed: Vec<Result<Vec<Parsed>>> = group
-            .par_iter()
-            .map(|(cluster, items)| {
-                let data = zim.cluster(*cluster)?;
-                items
-                    .par_iter()
-                    .filter_map(|(blob, entry)| {
-                        let Some(bytes) = data.blob(*blob) else {
-                            return Some(Err(anyhow::anyhow!(
-                                "blob {blob} missing from cluster {cluster}"
-                            )));
-                        };
-                        if !keep(bytes) {
-                            return None;
-                        }
-                        let html = String::from_utf8_lossy(bytes);
-                        Some(Ok(Parsed {
-                            entry: (*entry).clone(),
-                            html_len: bytes.len(),
-                            page: parse_page(&html),
-                        }))
-                    })
-                    .collect()
-            })
-            .collect();
-        for batch in parsed {
-            for p in batch? {
-                sink(p)?;
-            }
-        }
+    let mut out = Vec::new();
+    for pages in per_cluster {
+        out.extend(pages?);
     }
-    Ok(())
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -1,7 +1,9 @@
-//! Debugging commands: `--stats`, `--dump`, `--show` and `--survey`.
+//! Debugging commands of the CLI: `--stats`, `--list`, `--dump`, `--show` and `--survey`.
+//! They print to stdout; the build functions never do.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -9,22 +11,23 @@ use wiki::{EntryKind, Zim, display_title, parse_page, recipe_line, vocabulary_ki
 
 use crate::corpus::{self, CONTENT_NS, Index, for_each_page};
 
-/// Header, MIME list and entry counts by namespace and type (PLAN step 2 check).
+/// Header, text metadata and entry counts by namespace and type (PLAN step 2 check).
 pub fn stats(zim: &Zim) -> Result<()> {
     let h = zim.header();
     println!(
         "ZIM v{}.{}: {} entries, {} clusters, main page entry {:?}",
         h.major_version, h.minor_version, h.entry_count, h.cluster_count, h.main_page
     );
-    for key in ["Title", "Date", "Language", "Creator", "Publisher"] {
-        if let Some(v) = zim.metadata(key)? {
-            println!("  M/{key}: {v}");
-        }
-    }
     let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
     let (mut html, mut redirects) = (0, 0);
     for e in zim.entries() {
         let e = e?;
+        // Text metadata (Name, Title, Source, Date, ...), shortened.
+        if e.namespace == 'M' && zim.mime_of(&e) == Some("text/plain") {
+            let v = String::from_utf8_lossy(&zim.content(&e)?).into_owned();
+            let short: String = v.chars().take(100).collect();
+            println!("  M/{}: {short}", e.path);
+        }
         let k = match e.kind {
             EntryKind::Redirect { .. } => {
                 redirects += 1;
@@ -53,7 +56,7 @@ pub fn stats(zim: &Zim) -> Result<()> {
 
 /// Every HTML page and redirect of the content namespace: `html|redirect <TAB> path <TAB> title`.
 pub fn list(zim: &Zim) -> Result<()> {
-    let index = Index::read(zim)?;
+    let index = Index::read(zim, |_| Ok(()))?;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     for e in &index.html {
         writeln!(out, "html\t{}\t{}", e.path, display_title(e))?;
@@ -117,7 +120,7 @@ pub fn show(zim: &Zim, path: &str) -> Result<()> {
 /// selection the full build uses.
 pub fn survey(zim: &Zim) -> Result<()> {
     let t0 = Instant::now();
-    let index = Index::read(zim)?;
+    let index = Index::read(zim, |_| Ok(()))?;
     let mut excluded: BTreeMap<&str, usize> = BTreeMap::new();
     let mut categories: HashMap<String, usize> = HashMap::new();
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
@@ -130,44 +133,53 @@ pub fn survey(zim: &Zim) -> Result<()> {
     let (mut html_bytes, mut text_bytes) = (0usize, 0usize);
     let mut biggest: Vec<(usize, String)> = Vec::new();
 
-    for_each_page(zim, &index.html, 32, corpus::all, |p| {
-        html_bytes += p.html_len;
-        let title = display_title(&p.entry);
-        if let Some(why) = corpus::exclusion(&p.entry.path, &p.page) {
-            *excluded.entry(why).or_default() += 1;
-            return Ok(());
-        }
-        pages += 1;
-        for c in &p.page.categories {
-            *categories.entry(c.clone()).or_default() += 1;
-        }
-        *kinds
-            .entry(vocabulary_kind(&p.page.categories).unwrap_or("-"))
-            .or_default() += 1;
-        sections += p.page.sections.len();
-        for s in &p.page.sections {
-            text_bytes += s.text.len();
-            biggest.push((s.text.len(), format!("{title} > {}", s.heading)));
-        }
-        for r in &p.page.recipes {
-            recipes += 1;
-            *stations.entry(r.station.clone()).or_default() += 1;
-            unique.insert(recipe_line(r));
-            let mut no_station = r.clone();
-            no_station.station.clear();
-            by_station
-                .entry(recipe_line(&no_station))
-                .or_default()
-                .entry(r.station.clone())
-                .or_insert_with(|| title.clone());
-        }
-        for s in &p.page.skipped_recipes {
-            let reason = s.split(':').next().unwrap_or(s).to_string();
-            let ex = skipped.entry(reason).or_default();
-            ex.push(format!("{s} [on {title}]"));
-        }
-        Ok(())
-    })?;
+    let never = AtomicBool::new(false);
+    for_each_page(
+        zim,
+        &index.html,
+        32,
+        corpus::all,
+        &never,
+        |p| {
+            html_bytes += p.html_len;
+            let title = display_title(&p.entry);
+            if let Some(why) = corpus::exclusion(&p.entry.path, &p.page) {
+                *excluded.entry(why).or_default() += 1;
+                return Ok(());
+            }
+            pages += 1;
+            for c in &p.page.categories {
+                *categories.entry(c.clone()).or_default() += 1;
+            }
+            *kinds
+                .entry(vocabulary_kind(&p.page.categories).unwrap_or("-"))
+                .or_default() += 1;
+            sections += p.page.sections.len();
+            for s in &p.page.sections {
+                text_bytes += s.text.len();
+                biggest.push((s.text.len(), format!("{title} > {}", s.heading)));
+            }
+            for r in &p.page.recipes {
+                recipes += 1;
+                *stations.entry(r.station.clone()).or_default() += 1;
+                unique.insert(recipe_line(r));
+                let mut no_station = r.clone();
+                no_station.station.clear();
+                by_station
+                    .entry(recipe_line(&no_station))
+                    .or_default()
+                    .entry(r.station.clone())
+                    .or_insert_with(|| title.clone());
+            }
+            for s in &p.page.skipped_recipes {
+                let reason = s.split(':').next().unwrap_or(s).to_string();
+                let ex = skipped.entry(reason).or_default();
+                ex.push(format!("{s} [on {title}]"));
+            }
+            Ok(())
+        },
+        |_| Ok(()),
+    )?;
 
     let largest = {
         use rayon::prelude::*;

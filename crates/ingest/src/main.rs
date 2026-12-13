@@ -3,7 +3,7 @@
 //! ```text
 //! ingest <zim> [--out data/wiki.db]        full build
 //! ingest --fixture [<zim>] [--out PATH]    small test database (data/fixture.db)
-//! ingest <zim> --stats                     header and entry counts
+//! ingest <zim> --stats                     header, metadata and entry counts
 //! ingest <zim> --dump <path>               raw HTML of a page
 //! ingest <zim> --show <path>               cleaned sections and recipes of a page
 //! ingest <zim> --survey                    parse every page, report cleaning/recipe stats
@@ -12,15 +12,18 @@
 //! Relative `--out` paths and the defaults are resolved against the workspace root (the
 //! nearest parent folder whose Cargo.toml has a `[workspace]` table), so `cargo run -p ingest`
 //! writes to `<workspace>/data/` from any folder.
-
-mod build;
-mod corpus;
-mod inspect;
+//!
+//! The builds run through the library ([`ingest::build_database`]); this tool only prints its
+//! progress reports and summary.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use ingest::{BuildSummary, Phase, Progress, inspect};
 use wiki::Zim;
 use wikihelp_core::paths::{DB_FILE, DEV_DATA_DIR, FIXTURE_DB_FILE};
 
@@ -39,7 +42,7 @@ struct Cli {
     #[arg(long)]
     fixture: bool,
 
-    /// Print the ZIM header and entry counts.
+    /// Print the ZIM header, metadata and entry counts.
     #[arg(long, conflicts_with_all = ["fixture", "dump", "show", "survey"])]
     stats: bool,
 
@@ -69,22 +72,21 @@ fn main() -> Result<()> {
         (None, true) => find_zim(&root)?,
         (None, false) => bail!("give the path to the wiki .zim file (see --help)"),
     };
-    let zim = Zim::open(&zim_path).with_context(|| format!("opening {}", zim_path.display()))?;
 
-    if cli.stats {
-        return inspect::stats(&zim);
-    }
-    if let Some(p) = &cli.dump {
-        return inspect::dump(&zim, p);
-    }
-    if let Some(p) = &cli.show {
-        return inspect::show(&zim, p);
-    }
-    if cli.survey {
-        return inspect::survey(&zim);
-    }
-    if cli.list {
-        return inspect::list(&zim);
+    if cli.stats || cli.dump.is_some() || cli.show.is_some() || cli.survey || cli.list {
+        let zim =
+            Zim::open(&zim_path).with_context(|| format!("opening {}", zim_path.display()))?;
+        return if cli.stats {
+            inspect::stats(&zim)
+        } else if let Some(p) = &cli.dump {
+            inspect::dump(&zim, p)
+        } else if let Some(p) = &cli.show {
+            inspect::show(&zim, p)
+        } else if cli.survey {
+            inspect::survey(&zim)
+        } else {
+            inspect::list(&zim)
+        };
     }
 
     let default_name = if cli.fixture {
@@ -97,16 +99,76 @@ fn main() -> Result<()> {
         Some(p) => root.join(p),
         None => root.join(DEV_DATA_DIR).join(default_name),
     };
-    let source_file = zim_path
-        .file_name()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mode = if cli.fixture {
-        build::Mode::Fixture
+    let build = if cli.fixture {
+        ingest::build_fixture_database
     } else {
-        build::Mode::Full
+        ingest::build_database
     };
-    build::run(&zim, &source_file, &out, mode)
+    let printer = ProgressPrinter::new();
+    let never = AtomicBool::new(false);
+    let summary = build(&zim_path, &out, &|p| printer.print(p), &never)?;
+    print_summary(&out, &summary);
+    Ok(())
+}
+
+/// Prints progress to stderr: each phase as it starts, then a line every few seconds.
+struct ProgressPrinter {
+    start: Instant,
+    /// Phase and time of the last line printed.
+    last: Mutex<Option<(Phase, Instant)>>,
+}
+
+impl ProgressPrinter {
+    const EVERY: Duration = Duration::from_secs(2);
+
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            last: Mutex::new(None),
+        }
+    }
+
+    fn print(&self, p: Progress) {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let due = match *last {
+            Some((phase, at)) => phase != p.phase || at.elapsed() >= Self::EVERY,
+            None => true,
+        };
+        if due {
+            eprintln!(
+                "  {:>3}%  {:<32} {:>6}/{:<6} ({:.1}s)",
+                p.percent(),
+                p.phase.label(),
+                p.done,
+                p.total,
+                self.start.elapsed().as_secs_f64()
+            );
+            *last = Some((p.phase, Instant::now()));
+        }
+    }
+}
+
+fn print_summary(out: &Path, s: &BuildSummary) {
+    for note in &s.notes {
+        eprintln!("  {note}");
+    }
+    let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    println!(
+        "wrote {} in {:.1}s ({:.1} MB)",
+        out.display(),
+        s.elapsed.as_secs_f64(),
+        size as f64 / 1e6
+    );
+    for (table, n) in [
+        ("pages", s.pages),
+        ("sections", s.sections),
+        ("aliases", s.aliases),
+        ("recipes", s.recipes),
+        ("recipe_ingredients", s.recipe_ingredients),
+        ("vocabulary", s.vocabulary),
+    ] {
+        println!("{n:>9}  {table}");
+    }
 }
 
 /// The nearest folder at or above the current one whose Cargo.toml declares a workspace;

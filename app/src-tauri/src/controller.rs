@@ -26,15 +26,16 @@ use std::any::Any;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::Instant;
 
 use wikihelp_core::{Answerer, Error, Recorder, Speaker, Transcriber};
 
-use crate::holdtap::{Action, HoldTap, MAX_RECORDING};
+use crate::holdtap::{Action, HoldSetting, HoldTap, MAX_RECORDING};
 use crate::overlay::{Content, Overlay, Placed, Surface};
 use crate::slot::{Load, Slot};
 use crate::speech::SpeechGate;
+use crate::switch::{SwitchRecorder, SwitchSpeaker};
 use crate::timing::Timing;
 
 /// What the keyboard hook reports.
@@ -57,33 +58,104 @@ pub struct SpeechModel {
     pub transcriber: Arc<dyn Transcriber>,
     /// Where it runs, for the timing line: "GPU (<name>)" or "CPU".
     pub backend: String,
+    /// It runs on the CPU (Settings says why).
+    pub on_cpu: bool,
 }
 
 /// The other crates, seen only through the `wikihelp-core` traits. The speech model and the
 /// answerer load in the background; until then their slots are `Loading`.
+///
+/// The settings screen replaces any of them while the app runs (`set_*`). A question in
+/// progress keeps what it started with; the next one uses the new service.
 pub struct Services {
-    pub recorder: Arc<dyn Recorder>,
-    pub speech: Slot<SpeechModel>,
-    pub answerer: Slot<dyn Answerer>,
-    pub speaker: Arc<dyn Speaker>,
+    recorder: SwitchRecorder,
+    speech: RwLock<Slot<SpeechModel>>,
+    answerer: RwLock<Slot<dyn Answerer>>,
+    speaker: Arc<SwitchSpeaker>,
     /// Voice for spoken replies; `None` when they are off.
-    pub voice: Option<String>,
+    voice: RwLock<Option<String>>,
+}
+
+fn read<T: Clone>(lock: &RwLock<T>) -> T {
+    lock.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn write<T>(lock: &RwLock<T>, value: T) {
+    *lock.write().unwrap_or_else(|e| e.into_inner()) = value;
 }
 
 impl Services {
+    pub fn new(
+        recorder: Arc<dyn Recorder>,
+        speech: Slot<SpeechModel>,
+        answerer: Slot<dyn Answerer>,
+        speaker: Arc<dyn Speaker>,
+        voice: Option<String>,
+    ) -> Self {
+        Self {
+            recorder: SwitchRecorder::new(recorder),
+            speech: RwLock::new(speech),
+            answerer: RwLock::new(answerer),
+            speaker: Arc::new(SwitchSpeaker::new(speaker)),
+            voice: RwLock::new(voice),
+        }
+    }
+
+    pub fn recorder(&self) -> &dyn Recorder {
+        &self.recorder
+    }
+
+    pub fn speech(&self) -> Slot<SpeechModel> {
+        read(&self.speech)
+    }
+
+    pub fn answerer(&self) -> Slot<dyn Answerer> {
+        read(&self.answerer)
+    }
+
+    /// The speaker for spoken replies (it follows `set_speaker`).
+    pub fn speaker(&self) -> Arc<dyn Speaker> {
+        Arc::clone(&self.speaker) as Arc<dyn Speaker>
+    }
+
+    pub fn voice(&self) -> Option<String> {
+        read(&self.voice)
+    }
+
+    /// Another microphone, from the next press on.
+    pub fn set_recorder(&self, recorder: Arc<dyn Recorder>) {
+        self.recorder.replace(recorder);
+    }
+
+    /// Another speech model (loading in its own slot).
+    pub fn set_speech(&self, speech: Slot<SpeechModel>) {
+        write(&self.speech, speech);
+    }
+
+    /// Another answerer (another wiki database).
+    pub fn set_answerer(&self, answerer: Slot<dyn Answerer>) {
+        write(&self.answerer, answerer);
+    }
+
+    /// Other voice settings: a reply in progress stops. `voice` is `None` when replies are off.
+    pub fn set_speaker(&self, speaker: Arc<dyn Speaker>, voice: Option<String>) {
+        write(&self.voice, voice);
+        self.speaker.replace(speaker);
+    }
     /// The speech model, or the message a hold shows in place of "Listening…" because it cannot
     /// be answered: the wiki database or the speech model failed to load, or the speech model is
     /// still loading or downloading. (An answerer that is still loading is waited for after the
     /// recording.) A failed load is started again, so the next hold may find it ready: a
     /// download that failed offline, or a database that has been built since.
     fn speech_or_blocker(&self) -> Result<Arc<SpeechModel>, String> {
-        let answerer = self.answerer.get();
-        let speech = self.speech.get();
+        let (answerer_slot, speech_slot) = (self.answerer(), self.speech());
+        let answerer = answerer_slot.get();
+        let speech = speech_slot.get();
         if matches!(answerer, Load::Failed(_)) {
-            self.answerer.retry();
+            answerer_slot.retry();
         }
         if matches!(speech, Load::Failed(_)) {
-            self.speech.retry();
+            speech_slot.retry();
         }
         if let Load::Failed(message) = answerer {
             return Err(message);
@@ -139,7 +211,7 @@ impl<S: Surface> Controller<S> {
     pub fn new(services: Arc<Services>, overlay: Arc<Overlay<S>>) -> Self {
         Self {
             blocked: Arc::new(Mutex::new(None)),
-            speech: Arc::new(SpeechGate::new(Arc::clone(&services.speaker))),
+            speech: Arc::new(SpeechGate::new(services.speaker())),
             services,
             overlay,
         }
@@ -165,7 +237,7 @@ impl<S: Surface> Controller<S> {
                 self.speech.press_begins();
                 let error = self
                     .services
-                    .recorder
+                    .recorder()
                     .start()
                     .err()
                     .map(|e| error_message(&e));
@@ -179,7 +251,7 @@ impl<S: Surface> Controller<S> {
                         && let Err(message) = self.services.speech_or_blocker()
                     {
                         // Nothing could answer this press: close the microphone now.
-                        self.services.recorder.cancel();
+                        self.services.recorder().cancel();
                         *blocked = Some(message);
                     }
                     blocked.clone()
@@ -194,7 +266,7 @@ impl<S: Surface> Controller<S> {
                 // A blocked press has no recording to cancel, and if the threshold passed, its
                 // message is what went up in place of "Listening…".
                 if !self.take_blocked() {
-                    self.services.recorder.cancel();
+                    self.services.recorder().cancel();
                     if listening_shown {
                         self.overlay.with(|m| m.cancel_listening());
                     }
@@ -221,7 +293,7 @@ impl<S: Surface> Controller<S> {
                 self.speech.press_ends();
                 // A blocked press was not recording, and its message stays up.
                 if !self.take_blocked() {
-                    self.services.recorder.cancel();
+                    self.services.recorder().cancel();
                     eprintln!(
                         "recording: reached {} s; discarded, not sent",
                         MAX_RECORDING.as_secs()
@@ -282,7 +354,7 @@ impl<S: Surface> Controller<S> {
     pub fn interrupt(&self) {
         self.speech.press_ends();
         if !self.take_blocked() {
-            self.services.recorder.cancel();
+            self.services.recorder().cancel();
             // Does nothing if "Listening…" never went up.
             self.overlay.with(|m| m.cancel_listening());
         }
@@ -298,8 +370,8 @@ impl<S: Surface> Controller<S> {
     fn recover(&self, message: String) {
         self.speech.press_ends();
         self.blocked().take();
-        let recorder = Arc::clone(&self.services.recorder);
-        if catch_unwind(AssertUnwindSafe(|| recorder.cancel())).is_err() {
+        let services = Arc::clone(&self.services);
+        if catch_unwind(AssertUnwindSafe(|| services.recorder().cancel())).is_err() {
             eprintln!("hotkey: Recorder::cancel panicked too");
         }
         self.show_error(message);
@@ -328,13 +400,13 @@ impl<S: Surface> Controller<S> {
         let speech = match self.services.speech_or_blocker() {
             Ok(speech) => speech,
             Err(message) => {
-                self.services.recorder.cancel();
+                self.services.recorder().cancel();
                 self.overlay.with(|m| m.show_error(message));
                 return None;
             }
         };
         let generation = self.overlay.with(|m| m.start_question());
-        let clip = self.services.recorder.stop();
+        let clip = self.services.recorder().stop();
         let job = self.job_context(generation);
         let mut timing = Timing::spoken(released, speech.backend.clone());
         let job = async move {
@@ -421,7 +493,7 @@ async fn answer<S: Surface>(job: JobContext<S>, question: String, mut timing: Ti
         // so don't spend an API call on it.
         return job.superseded(timing);
     }
-    let answerer = match job.services.answerer.wait().await {
+    let answerer = match job.services.answerer().wait().await {
         Ok(answerer) => answerer,
         Err(message) => return job.fail(Some(question), &Error::Other(message), timing),
     };
@@ -429,7 +501,11 @@ async fn answer<S: Surface>(job: JobContext<S>, question: String, mut timing: Ti
     if !job.is_current() {
         return job.superseded(timing);
     }
-    let answer = match answerer.ask(&question).await {
+    let asked = answerer.ask(&question).await;
+    // Let go of the answerer (and its database connection) now, not after a spoken reply
+    // that may last minutes: a wiki database build has to replace that file.
+    drop(answerer);
+    let answer = match asked {
         Ok(answer) => answer,
         // Stopped on purpose (dismissed): don't leave "…" on screen.
         Err(Error::Cancelled) => {
@@ -463,7 +539,7 @@ async fn answer<S: Surface>(job: JobContext<S>, question: String, mut timing: Ti
     // dismissing it, or the next question) keeps the reply from starting, or stops it.
     let seen = job.speech.presses_so_far();
     let (timing, placed) = job.finish(content, timing);
-    if let Some(voice) = &job.services.voice
+    if let Some(voice) = &job.services.voice()
         && placed == Placed::Shown
     {
         let still_shown = || job.overlay.with(|m| m.shows(job.generation));
@@ -478,13 +554,14 @@ async fn answer<S: Surface>(job: JobContext<S>, question: String, mut timing: Ti
 /// Runs the hold/tap machine on hook events until the channel closes. Blocks; call it on its
 /// own thread. A panic cancels any recording, shows an error and restarts with a fresh machine;
 /// after `MAX_RESTARTS` it gives up, which closes the channel so the hook lets the key through.
-pub fn run<S: Surface>(events: Receiver<HookEvent>, hold: Duration, controller: Controller<S>) {
+/// `hold` is read at each new press, so the settings screen can change it.
+pub fn run<S: Surface>(events: Receiver<HookEvent>, hold: HoldSetting, controller: Controller<S>) {
     // Whether the talk key is down, as last reported. It outlives a restart, so the rest of a
     // press that was down when a panic struck is ignored, not taken for a new press.
     let mut key_down = false;
     for _ in 0..MAX_RESTARTS {
         match catch_unwind(AssertUnwindSafe(|| {
-            run_machine(&events, hold, &controller, &mut key_down)
+            run_machine(&events, &hold, &controller, &mut key_down)
         })) {
             Ok(()) => return,
             Err(panic) => {
@@ -502,11 +579,11 @@ pub fn run<S: Surface>(events: Receiver<HookEvent>, hold: Duration, controller: 
 
 fn run_machine<S: Surface>(
     events: &Receiver<HookEvent>,
-    hold: Duration,
+    hold: &HoldSetting,
     controller: &Controller<S>,
     key_down: &mut bool,
 ) {
-    let mut machine = HoldTap::new(hold);
+    let mut machine = HoldTap::new(hold.get());
     if *key_down {
         machine.ignore_press();
     }
@@ -538,6 +615,8 @@ fn run_machine<S: Surface>(
                     controller.handle(action, at);
                 }
                 let action = if down {
+                    // Ignored unless this starts a new press.
+                    machine.set_hold(hold.get());
                     machine.key_down(at)
                 } else {
                     machine.key_up(at)
@@ -577,6 +656,7 @@ pub fn panic_message(panic: &(dyn Any + Send)) -> String {
 mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use async_trait::async_trait;
     use wikihelp_core::{Answer, AudioClip, QuestionKind, Result, Stage, WHISPER_SAMPLE_RATE};
@@ -646,6 +726,7 @@ mod tests {
         Arc::new(SpeechModel {
             transcriber: Arc::new(FakeTranscriber(heard)),
             backend: "GPU (Test GPU)".into(),
+            on_cpu: false,
         })
     }
 
@@ -725,6 +806,7 @@ mod tests {
 
     struct Fixture {
         c: Controller<FakeSurface>,
+        services: Arc<Services>,
         recorder: Arc<FakeRecorder>,
         overlay: Arc<Overlay<FakeSurface>>,
         answerer: Arc<FakeAnswerer>,
@@ -742,20 +824,21 @@ mod tests {
         } else {
             FakeSpeaker::default()
         });
-        let services = Arc::new(Services {
-            recorder: recorder.clone(),
-            speech: setup
+        let services = Arc::new(Services::new(
+            recorder.clone(),
+            setup
                 .speech
                 .unwrap_or_else(|| Slot::ready(speech_model(heard))),
-            answerer: setup
+            setup
                 .answerer
                 .unwrap_or_else(|| Slot::ready(answerer.clone() as Arc<dyn Answerer>)),
-            speaker: speaker.clone(),
-            voice: setup.voice.map(str::to_string),
-        });
+            speaker.clone(),
+            setup.voice.map(str::to_string),
+        ));
         let overlay = Arc::new(Overlay::new(FakeSurface::default()));
         Fixture {
-            c: Controller::new(services, overlay.clone()),
+            c: Controller::new(Arc::clone(&services), overlay.clone()),
+            services,
             recorder,
             overlay,
             answerer,
@@ -1074,13 +1157,13 @@ mod tests {
         assert_eq!(f.overlay.view().content, Some(Content::Listening));
         let c = f.c.clone();
         let job = tokio::spawn(async move { c.finish_recording().await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(
-            f.overlay.view().content,
-            Some(Content::Thinking {
-                question: Some("q".into())
-            })
-        );
+        comes_to_show(
+            &f.overlay,
+            Content::Thinking {
+                question: Some("q".into()),
+            },
+        )
+        .await;
         slot.set(Ok(f.answerer.clone() as Arc<dyn Answerer>));
         job.await.unwrap();
         assert!(matches!(
@@ -1147,12 +1230,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_real_answerer_without_a_key_shows_the_missing_key_message() {
-        use crate::services::tests::{temp_dir, tiny_database};
+        use crate::services::tests::{closed_port_url, temp_dir, tiny_database};
         let dir = temp_dir("controller-no-key");
         let database = tiny_database(&dir);
         // Claude at a closed local port, and no key: nothing can leave this machine.
         let claude = answer::ClaudeConfig {
-            base_url: "http://127.0.0.1:9".into(),
+            base_url: closed_port_url(),
             ..answer::ClaudeConfig::default()
         };
         let real = crate::services::open_answerer(&database, &dir.join("stage.json"), claude, None)
@@ -1180,18 +1263,33 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Waits until the overlay shows `content`: transcription runs on a blocking thread, which
+    /// a busy machine may start late. Fails after 5 s.
+    async fn comes_to_show(overlay: &Overlay<FakeSurface>, content: Content) {
+        for _ in 0..1_000 {
+            if overlay.view().content.as_ref() == Some(&content) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!(
+            "the overlay never showed {content:?}; it shows {:?}",
+            overlay.view().content
+        );
+    }
+
     /// A spoken question whose job is running and waiting for `answerer` to load.
     async fn question_waiting_for(f: &Fixture) -> tokio::task::JoinHandle<Timing> {
         let (_, job) = f.c.finish_job(Instant::now()).unwrap();
         let job = tokio::spawn(job);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(
-            f.overlay.view().content,
-            Some(Content::Thinking {
-                question: Some("q".into())
-            }),
-            "transcribed, waiting for the answerer"
-        );
+        // Transcribed, waiting for the answerer.
+        comes_to_show(
+            &f.overlay,
+            Content::Thinking {
+                question: Some("q".into()),
+            },
+        )
+        .await;
         job
     }
 
@@ -1559,9 +1657,83 @@ mod tests {
             tx.send(e).unwrap();
         }
         drop(tx);
-        std::thread::spawn(move || run(rx, Duration::from_millis(300), c))
-            .join()
-            .unwrap();
+        let hold = HoldSetting::new(Duration::from_millis(300));
+        std::thread::spawn(move || run(rx, hold, c)).join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn services_replaced_by_settings_are_used_from_the_next_question() {
+        let f = build(
+            Ok("q".into()),
+            Reply::Answer,
+            Setup {
+                voice: Some("alloy"),
+                ..Setup::default()
+            },
+        );
+        // Another wiki database and other voice settings.
+        let other = Arc::new(FakeAnswerer {
+            reply: Reply::Offline,
+            asked: AtomicUsize::new(0),
+        });
+        f.services
+            .set_answerer(Slot::ready(other.clone() as Arc<dyn Answerer>));
+        let new_speaker = Arc::new(FakeSpeaker::default());
+        f.services
+            .set_speaker(new_speaker.clone(), Some("marin".into()));
+        f.c.finish_recording().await;
+        assert_eq!((f.answerer.asked(), other.asked()), (0, 1));
+        assert!(matches!(
+            f.overlay.view().content,
+            Some(Content::Error { message, .. }) if message == "Offline: couldn't reach Claude."
+        ));
+
+        // Spoken replies now come from the new speaker, in the new voice; turned off, none.
+        f.services
+            .set_answerer(Slot::ready(f.answerer.clone() as Arc<dyn Answerer>));
+        f.c.finish_recording().await;
+        assert_eq!(new_speaker.calls(), ["speak marin: Use a pickaxe."]);
+        assert_eq!(
+            f.speaker.calls(),
+            ["stop"],
+            "the old one was stopped, never used"
+        );
+        f.services.set_speaker(new_speaker.clone(), None);
+        f.c.finish_recording().await;
+        assert_eq!(new_speaker.calls().len(), 2, "a stop, no new reply");
+
+        // A new microphone from the next press on.
+        let mic = Arc::new(FakeRecorder::default());
+        f.services.set_recorder(mic.clone());
+        act(&f.c, Action::StartRecording);
+        act(
+            &f.c,
+            Action::Tap {
+                listening_shown: false,
+            },
+        );
+        assert_eq!(mic.calls(), ["start", "cancel"]);
+    }
+
+    #[test]
+    fn a_new_hold_threshold_applies_to_the_next_press() {
+        let (c, recorder, overlay) = controller(Ok("q".into()), Reply::Answer);
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let hold = HoldSetting::new(Duration::from_millis(300));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let runner = std::thread::spawn({
+            let hold = hold.clone();
+            move || run(rx, hold, c)
+        });
+        hold.set(Duration::from_millis(1_000));
+        // 600 ms: a hold at 300 ms, a tap at 1 s.
+        tx.send(key(true, ms(0))).unwrap();
+        tx.send(key(false, ms(600))).unwrap();
+        drop(tx);
+        runner.join().unwrap();
+        assert_eq!(recorder.calls(), ["start", "cancel"], "a tap: never stop()");
+        assert!(contents(&overlay).is_empty(), "no \"Listening…\"");
     }
 
     #[test]

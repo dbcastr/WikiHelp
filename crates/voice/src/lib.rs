@@ -30,9 +30,15 @@
 //!
 //! Building needs the Vulkan SDK (`VULKAN_SDK`), LLVM (libclang, for bindgen), CMake and Ninja,
 //! and whisper.cpp's build must be pointed at `cmake/short-paths.cmake` through
-//! `CMAKE_PROJECT_INCLUDE` (see that file for why).
+//! `CMAKE_PROJECT_INCLUDE` (see that file for why). The Vulkan loader (`vulkan-1.dll`) is not
+//! shipped and binaries that link this crate don't import it: without it WikiHelp still starts
+//! and Whisper runs on the CPU ([`vulkan_loader_present`] tells whether it is installed). After
+//! a recorded GPU crash, call [`disable_vulkan`] at start-up, before anything that can start
+//! Vulkan: Whisper then stays on the CPU and away from the graphics driver for the whole process
+//! ([`vulkan_disabled`] tells whether it is off).
 
 pub mod audio;
+mod cpu_load;
 mod job;
 pub mod models;
 pub mod piper;
@@ -41,6 +47,7 @@ pub mod recorder;
 pub mod speaker;
 pub mod tts;
 pub mod vocabulary;
+mod vulkan_loader;
 pub mod whisper;
 
 pub use models::{ModelFile, download_model, is_downloaded};
@@ -52,6 +59,7 @@ pub use playback::{AudioOutput, DefaultOutput, PlaybackQueue, SpeechTimings, def
 pub use recorder::{MicRecorder, default_microphone, list_microphones, reached_recording_cap};
 pub use speaker::TtsSpeaker;
 pub use tts::{OpenAiTts, PcmStream, SpeechClient, TtsConfig};
+pub use vulkan_loader::{disable_vulkan, vulkan_disabled, vulkan_loader_present};
 pub use whisper::{
     Backend, GpuInfo, WhisperTranscriber, gpus, offered_models, prompt_token_count,
     silence_native_logs,

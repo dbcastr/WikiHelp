@@ -45,7 +45,7 @@ appears in a translucent overlay on top of the game.
 |---|---|
 | Whisper bindings | whisper-rs with the `vulkan` feature; one binary, GPU with automatic CPU fallback, `use_gpu(!force_cpu)`. Build needs Vulkan SDK, LLVM (libclang), CMake, Ninja; `CMAKE_GENERATOR=Ninja` is set in `.cargo/config.toml` |
 | Whisper vocabulary | A hand-picked list of bosses, NPCs, biomes, events and often-misheard items (prompt holds ~224 tokens); misheard names are also corrected in answering's retrieval |
-| No Vulkan loader | Accepted for now (app won't start on PCs without `vulkan-1.dll`); revisit at step 17 |
+| No Vulkan loader | Resolved in step 17: `voice` defines the three Vulkan functions ggml imports and forwards them to System32's `vulkan-1.dll` (System32 only, never the app folder or PATH). Without a loader the app starts and transcribes on the CPU; `voice::vulkan_loader_present()` tells Settings why. A voice test fails if its binaries import `vulkan-1.dll` again, and `app/scripts/package.ps1` fails if the bundled exe does |
 | Talk key scope | `` ` `` is taken only while Terraria is the foreground window and only without Shift/Ctrl/Alt; otherwise it passes through |
 | Recording start | The mic opens on key-down; a press shorter than the hold threshold is a tap and its audio is discarded, so a tap never produces a question and no speech is lost |
 | Overlay messages | "…" while waiting, "Offline: couldn't reach Claude.", "No Claude API key is set.", "Didn't catch that."; other errors show their text |
@@ -71,6 +71,30 @@ appears in a translucent overlay on top of the game.
 | Speech engine | OpenAI Speech API (`gpt-4o-mini-tts`) is the default engine; Piper (local neural voice) is a configurable alternative and the automatic fallback when OpenAI can't be used (no key, offline, API error). Settings: `voice.engine`, `voice.piper_voice`, `voice.fallback_to_piper`. OpenAI's Speech API models shut down on 2027-01-06; after that, replies come from Piper. The app's `--tts openai|piper|off` flag overrides the settings for one run: `openai` is OpenAI only (no fallback), `piper` is Piper only, `off` is silent |
 | Piper route | `piper.exe` from the archived MIT `rhasspy/piper` 2023.11.14-2 Windows release, run as a separate process (text on stdin, raw audio on stdout), downloaded on first use with pinned SHA-256; never linked, because its phonemizer espeak-ng is GPL-3.0. Default voice `en_US-ljspeech-medium` (public-domain data, MIT model repo). If step 17 ever bundles the engine, include espeak-ng's GPL text and a source offer. Agents never execute the downloaded `piper.exe`; its real-synthesis tests are `#[ignore]` and run by the user |
 | Packaging (step 17) | Bundle the VC++ redistributable; build for generic x86-64 with AVX2 (`GGML_NATIVE=OFF`); don't ship `vulkan-1.dll` |
+
+### Settled for step 16 (2026-12-13)
+
+| Area | Decision |
+|---|---|
+| API keys | Pasted into a field on the Settings screen and saved in Windows Credential Manager (never in `settings.json`). Once saved, a key shows masked (`sk-ant-…a1b2`) with Replace and Remove |
+| Key check | Checked when saved, against each provider's free "list models" endpoint (no tokens billed): "Key works", "Key rejected" or "Offline: couldn't check" next to the field. A rejected key is not saved. Offline: saved anyway, marked "not checked" |
+| Key source | A saved key comes first; the environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) is used only when nothing is saved, and Settings then says "Using ANTHROPIC_API_KEY from the environment" |
+| Applying changes | Every change applies at once and is saved; keys apply when their own Save is pressed. While Settings is open, the overlay shows a sample question and answer as a live preview |
+| Layout | Its own window with a sidebar: Talk, Overlay, Voice, API keys, Wiki & stage; one section shows at a time |
+| Preview vs real overlay | Real activity while Settings is open (a hold, an answer, an error) replaces the sample, which stays off until Settings is reopened |
+| CPU reason | Voice → Speech recognition says why it is on the CPU: "Vulkan isn't installed (a graphics driver update usually adds it)", "no usable GPU found", or the GPU crash note (step 17) |
+
+### Settled for step 17 (2026-12-13)
+
+| Area | Decision |
+|---|---|
+| First run | A step-by-step setup window: 1) Claude key (checked), 2) optional OpenAI key, 3) choose the wiki `.zim` and build the database, 4) download the speech model. Opens by itself at start while something is missing; can be skipped |
+| Wiki build | Done inside the app: "Choose .zim file", then the database builds with a progress bar. Setup links to the wiki's own "Terraria Wiki:Offline access" page, which points at the latest Kiwix ZIM. `ingest` becomes a library (`ingest::build_database`) that the app calls; the CLI stays |
+| GPU crash guard | Full guard. A `gpu-check.pending` marker is written before the process's first Vulkan use and removed after the GPU warm-up. If it is there at start (or a crash is recorded and the driver is unchanged), the app calls `voice::disable_vulkan()` before anything else, so no graphics-driver code runs; it transcribes on the CPU and Settings says "GPU transcription crashed last time; using CPU". The GPU is tried again when the user presses "Try GPU again", which restarts WikiHelp, or once automatically after the graphics driver version changes |
+| Busy CPU | On the CPU path, each decode uses only the currently idle cores (measured from key release to the decode, at least ~50 ms), so a saturated CPU slows a question to seconds, not a minute. CPU loads skip the warm-up (~0.3 s) |
+| Installer | Per-user NSIS installer (Tauri): no admin rights, Start-menu shortcut, uninstaller. Built by `app/scripts/package.ps1` in its own `target/package` folder |
+| C runtime | Linked statically (`+crt-static`, and `/MT` for whisper.cpp via `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`) instead of bundling the VC++ redistributable, whose installer needs admin. The exe needs only Windows' own `ucrtbase.dll`; the package script fails if `vulkan-1.dll` or a VC++ runtime DLL is imported. Replaces the "Bundle the VC++ redistributable" part of the packaging row above |
+| Release CPU flags | Packaging builds use `GGML_NATIVE=OFF` with AVX/AVX2/FMA/F16C/BMI2 on and AVX-512 off; dev builds are unchanged |
 
 ## Wiki source
 
@@ -141,6 +165,11 @@ path to the wiki database, saved game stage (view / reset).
 
 Each step ends with something that can be run and checked on its own.
 
+**Status (2026-12-13):** steps 1–15 built; the in-game checks of steps 9, 11 and 14 passed (user,
+in Terraria). Steps 16 and 17 built, reviewed and fixed (Settings, setup window, GPU crash
+guard, NSIS installer); all offline workspace tests pass. Left: the user's hands-on checks of the
+setup window and the installer, and a try on a PC without Visual Studio / VC++ runtime.
+
 ### Phase 1 — Wiki data
 
 1. **Project skeleton.** Rust workspace with a shared core library, an ingest command-line tool,
@@ -202,10 +231,10 @@ Each step ends with something that can be run and checked on its own.
     `prompt_token_count`) and use it. Document `silence_native_logs()` as "call once at start-up".
 17. **First-run setup.** Guide a new user through keys, the wiki file and the ingest, so the app
     can be shared later.
-    *Open:* a GPU driver that throws during Vulkan device creation aborts the process (C++
-    exception; Rust cannot catch it). Planned guard: a `gpu-check.pending` marker written before
-    the GPU load and removed after warm-up; if present at start, use the CPU and warn. To decide:
-    when the marker is cleared (driver/app version change, or turning "force CPU" off).
+    *Settled 2026-12-13:* a GPU driver that throws during Vulkan start-up or device creation
+    aborts the process (Rust cannot catch it). The full guard in "Settled for step 17" covers
+    it: a `gpu-check.pending` marker around every Vulkan use, `voice::disable_vulkan()` after a
+    recorded crash, "Try GPU again" (restarts) or one automatic retry after a driver update.
 
 ## Risks and notes
 

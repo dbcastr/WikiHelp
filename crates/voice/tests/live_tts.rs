@@ -70,6 +70,30 @@ async fn unknown_voice_is_an_api_error() {
     );
 }
 
+/// The settings screen's key check (`GET /v1/models`, free): the real key works, a wrong one
+/// is rejected with 401.
+#[tokio::test]
+#[ignore = "live API"]
+async fn check_key_accepts_the_real_key_and_rejects_a_wrong_one() {
+    let key = std::env::var("OPENAI_API_KEY").expect("set OPENAI_API_KEY");
+    let tts = OpenAiTts::new(TtsConfig::default(), None).unwrap();
+    tts.check_key(&key).await.unwrap();
+    let err = tts.check_key("sk-wrong").await.unwrap_err();
+    println!("{err}");
+    assert!(
+        matches!(
+            err,
+            Error::Api {
+                service: "OpenAI",
+                status: 401,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(!tts.has_key());
+}
+
 #[tokio::test]
 #[ignore = "live API"]
 async fn wrong_key_is_an_api_error() {

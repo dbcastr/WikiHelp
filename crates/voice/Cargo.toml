@@ -22,11 +22,14 @@ tokio = { workspace = true, features = ["fs", "io-util", "process"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-# A Job Object so Piper ends with WikiHelp even on process::exit or a crash.
+# A Job Object so Piper ends with WikiHelp even on process::exit or a crash; loading the Vulkan
+# loader from System32 (src/vulkan_loader.rs).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 

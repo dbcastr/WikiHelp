@@ -1,0 +1,9 @@
+# Build settings shared by everyone who builds WikiHelp. No machine-specific paths here.
+
+[env]
+# whisper.cpp (crates/voice, via whisper-rs) is built with CMake; the Ninja generator avoids
+# MSBuild file-tracker failures on Windows. Ninja must be on PATH.
+CMAKE_GENERATOR = "Ninja"
+# Moves ggml-vulkan's nested shader-generator build to a short folder; its default location
+# exceeds Windows' 260-character path limit under target/ and cl.exe fails (see the file).
+CMAKE_PROJECT_INCLUDE = { value = "crates/voice/cmake/short-paths.cmake", relative = true }

@@ -1,0 +1,70 @@
+# Retrieval question set for PLAN step 6. Used by tests/retrieval_set.rs.
+#
+# One question per line, fields separated by "|":
+#   kind | question | expected pages | follow-up topic
+# - kind: expected question kind (recipe, fact, guide, what_next, other), or "-" to skip the
+#   kind check (follow-ups, whose kind can come from the previous question).
+# - expected pages: one or more page titles separated by ";". A question passes when any of
+#   them is among the pages of the first 3 excerpts.
+# - follow-up topic (optional): the previous exchange's topic. The question is then retrieved
+#   the way the answerer retrieves follow-ups (question + topic).
+
+# Crafting
+recipe    | How do I craft the Zenith?                  | Zenith
+recipe    | What do I need to make a Terra Blade?       | Terra Blade
+recipe    | how do i craft night's edge                 | Night's Edge
+recipe    | What's the recipe for True Night's Edge?    | True Night's Edge
+recipe    | how do I make hellstone bars                | Hellstone Bar
+recipe    | How do I craft a Molten Pickaxe?            | Molten Pickaxe
+recipe    | how to make wooden arrows                   | Wooden Arrow
+recipe    | how do you craft torches                    | Torches
+recipe    | What can I craft at a mythril anvil?        | Hardmode Anvils
+recipe    | where do I craft the terra blade            | Terra Blade
+recipe    | what can I make with a broken hero sword    | Broken Hero Sword; Terra Blade
+
+# Location, drops and other facts
+fact      | Where do I find Hermes Boots?               | Hermes Boots
+fact      | What drops the Broken Hero Sword?           | Broken Hero Sword
+fact      | How do I summon the Eye of Cthulhu?         | Eye of Cthulhu
+fact      | Where is the Dungeon?                       | Dungeon
+fact      | How do I get into Hardmode?                 | Hardmode; Wall of Flesh
+fact      | What does the Moon Lord drop?               | Moon Lord
+fact      | Where do I find Plantera?                   | Plantera
+fact      | How do I spawn Skeletron?                   | Skeletron
+fact      | What does the Guide do?                     | Guide
+fact      | How much damage does the Zenith do?         | Zenith
+fact      | Where do I get hellstone?                   | Hellstone; Hellstone Bar
+fact      | which boss guards the dungeon               | Skeletron; Dungeon
+
+# Boss preparation
+guide     | How do I beat the Eye of Cthulhu?           | Eye of Cthulhu
+guide     | How do I prepare for the Wall of Flesh?     | Wall of Flesh
+guide     | Tips for fighting Plantera                  | Plantera
+guide     | How do I defeat Skeletron?                  | Skeletron
+guide     | What should I bring to fight the Moon Lord? | Moon Lord
+guide     | how do I kill the wall of flesh             | Wall of Flesh
+
+# What next
+what_next | What should I do next?                      | Guide:Walkthrough
+what_next | I just beat Skeletron, what now?            | Guide:Walkthrough; Skeletron
+what_next | I'm in hardmode, what should I do next?     | Guide:Walkthrough/Hardmode; Guide:Walkthrough; Hardmode
+
+# Aliases and misheard names
+recipe    | how do i craft the terrablade               | Terra Blade
+guide     | how do I beat the moonlord                  | Moon Lord
+guide     | how do I beat plant era                     | Plantera
+fact      | how do I summon the eye of cthulu           | Eye of Cthulhu
+fact      | where do I find hermies boots               | Hermes Boots
+recipe    | how to craft a zenath                       | Zenith
+fact      | where do I get the broken heros sword       | Broken Hero Sword
+recipe    | how do i make a molten pick axe             | Molten Pickaxe
+fact      | where do I find a mithril anvil             | Hardmode Anvils
+guide     | how do I beat the wall of flash             | Wall of Flesh
+fact      | what does EoC drop                          | Eye of Cthulhu
+
+# Follow-ups (question | expected | previous topic)
+-         | where do I find that?                       | Hermes Boots      | Hermes Boots
+-         | how do I craft it?                          | Terra Blade       | Terra Blade
+-         | what does it drop?                          | Plantera          | Plantera
+-         | and where do I find it                      | Broken Hero Sword | Broken Hero Sword
+-         | what about the moon lord?                   | Moon Lord         | Skeletron

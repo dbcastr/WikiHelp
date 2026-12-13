@@ -39,6 +39,39 @@ appears in a translucent overlay on top of the game.
 | Game | Vanilla PC in Borderless Windowed; modded content is a possible later feature |
 | Audience | Built for one user now; no hard-coded keys or paths so it can be shared later |
 
+### Settled during the build (2026-12-12)
+
+| Area | Decision |
+|---|---|
+| Whisper bindings | whisper-rs with the `vulkan` feature; one binary, GPU with automatic CPU fallback, `use_gpu(!force_cpu)`. Build needs Vulkan SDK, LLVM (libclang), CMake, Ninja; `CMAKE_GENERATOR=Ninja` is set in `.cargo/config.toml` |
+| Whisper vocabulary | A hand-picked list of bosses, NPCs, biomes, events and often-misheard items (prompt holds ~224 tokens); misheard names are also corrected in answering's retrieval |
+| No Vulkan loader | Accepted for now (app won't start on PCs without `vulkan-1.dll`); revisit at step 17 |
+| Talk key scope | `` ` `` is taken only while Terraria is the foreground window and only without Shift/Ctrl/Alt; otherwise it passes through |
+| Recording start | The mic opens on key-down; a press shorter than the hold threshold is a tap and its audio is discarded, so a tap never produces a question and no speech is lost |
+| Overlay messages | "…" while waiting, "Offline: couldn't reach Claude.", "No Claude API key is set.", "Didn't catch that."; other errors show their text |
+| Long answers | Cut at the maximum height with a visible "…" |
+| Stage feedback | A small "Stage saved: …" line when the user's question set a stage |
+| Monitor | Primary monitor |
+| Instances | Single instance; `--demo` stays |
+| Small behaviours | A tap before any question does nothing; a new answer shows even if the overlay was hidden while thinking; a simple app-made tray icon |
+| Wiki exclusions | Legacy (old-gen/3DS), translated subpages, Category:, template fragments and housekeeping pages are left out |
+| Recipes | Desktop recipes only; Shimmer and Extractinator conversions stored as recipes, ranked after real crafting |
+| Vocabulary | Kinds from wiki categories; ZIM redirects are not Whisper vocabulary; legacy-only variant names alias to their base page |
+| Claude thinking | Stays on (step 7 live timing was acceptable) |
+| Speech gating | Silero voice-activity model kept (optional at runtime); loudness gate lowered to about −54 dBFS since the VAD rejects noise (measured: normal speech peaks −33 dBFS on the user's headset) |
+| Recording cap | A recording that reaches 30 s is discarded, never sent; the overlay says "Recording too long — try again." |
+| Memory / cache | Last 3 exchanges, 5 minutes each; cache in memory only; "I don't know" answers cached |
+| Stage question | Asked once per session and again after a reset, without an API call |
+| Retrieval details | "farm/farming" never name a page; list/guide pages (incl. Fishing) step back behind the thing asked about; Eye of Cthulhu questions also carry the yoyo's lead |
+| Acknowledgements | "thanks"/"ok" answered locally with `prompts/acknowledge.txt` ("You're welcome!") |
+| Overlay defaults | Bottom-left, 420 px, 75 % background opacity, Segoe UI 16 px, white on black, grey question |
+| Default voice | `alloy` |
+| Large sections | Kept whole in the database; answering trims them and uses History sections only for change questions |
+| Spoken replies | Long guide and "what next" answers are read in full |
+| Speech engine | OpenAI Speech API (`gpt-4o-mini-tts`) is the default engine; Piper (local neural voice) is a configurable alternative and the automatic fallback when OpenAI can't be used (no key, offline, API error). Settings: `voice.engine`, `voice.piper_voice`, `voice.fallback_to_piper`. OpenAI's Speech API models shut down on 2027-01-06; after that, replies come from Piper. The app's `--tts openai|piper|off` flag overrides the settings for one run: `openai` is OpenAI only (no fallback), `piper` is Piper only, `off` is silent |
+| Piper route | `piper.exe` from the archived MIT `rhasspy/piper` 2023.11.14-2 Windows release, run as a separate process (text on stdin, raw audio on stdout), downloaded on first use with pinned SHA-256; never linked, because its phonemizer espeak-ng is GPL-3.0. Default voice `en_US-ljspeech-medium` (public-domain data, MIT model repo). If step 17 ever bundles the engine, include espeak-ng's GPL text and a source offer. Agents never execute the downloaded `piper.exe`; its real-synthesis tests are `#[ignore]` and run by the user |
+| Packaging (step 17) | Bundle the VC++ redistributable; build for generic x86-64 with AVX2 (`GGML_NATIVE=OFF`); don't ship `vulkan-1.dll` |
+
 ## Wiki source
 
 `terraria.wiki.gg_en_all_full_2026-10.zim` — snapshot dated 2026-10-23, 1.3 GB, ZIM v6.3.
@@ -140,7 +173,7 @@ Each step ends with something that can be run and checked on its own.
    Windowed without stealing focus or clicks.
 10. **Tray icon.** Tray menu with settings and quit; no taskbar window.
 11. **Hotkey.** Global hold/tap detection on `` ` ``: hold shows "Listening…", tap hides or
-    re-shows the answer. *Check:* works while Terraria has focus; taps never start a recording.
+    re-shows the answer. *Check:* works while Terraria has focus; taps never produce a question.
 
 ### Phase 4 — Voice in
 
@@ -157,19 +190,29 @@ Each step ends with something that can be run and checked on its own.
     when the answer is dismissed or a new question starts.
 16. **Settings screen.** Hotkey, overlay position / size / opacity / font / colours, voice,
     Whisper model, microphone, API keys (OS credential store), database path, saved stage.
+    *Carry-over from the step 9–11 review:* in `hook.rs`, skip the watchdog check while a press
+    is being swallowed (twin keys like Enter/NumpadEnter cause false reinstalls); clear the
+    swallowing state and send a reset in `set_key`; settings commands must be async or always
+    post window work (`run_on_main_thread` runs inline on the main thread and can reorder
+    show/hide); keep Tauri's `tracing` feature off (it makes webview updates block on the main
+    thread and can deadlock against `overlay_init`). Call `voice::gpus()` / `offered_models()`
+    off the UI thread: they wait behind any model load in progress (native-setup lock).
+    *Carry-over from the step 12–13 review (voice, do with step 15):* `tests/transcribe.rs:207`
+    builds a `WhisperContext` outside the native-setup lock; add a lock-taking helper (e.g.
+    `prompt_token_count`) and use it. Document `silence_native_logs()` as "call once at start-up".
 17. **First-run setup.** Guide a new user through keys, the wiki file and the ingest, so the app
     can be shared later.
-
-### Open details
-
-- Whether the longer guide / "what next" answers are read in full or shortened when spoken
-  (assumed: read in full). To settle at step 15.
+    *Open:* a GPU driver that throws during Vulkan device creation aborts the process (C++
+    exception; Rust cannot catch it). Planned guard: a `gpu-check.pending` marker written before
+    the GPU load and removed after warm-up; if present at start, use the CPU and warn. To decide:
+    when the marker is cleared (driver/app version change, or turning "force CPU" off).
 
 ## Risks and notes
 
 - Overlays cannot draw over exclusive fullscreen; the game must be Borderless Windowed.
 - `` ` `` as a global hotkey must not be swallowed from the game or typed into chat boxes.
-- Tap vs hold needs a threshold (about 300 ms) so short taps never start a recording.
+- Tap vs hold needs a threshold (about 300 ms). The mic opens on key-down so no speech is lost;
+  a tap's audio is discarded, so short taps never produce a question.
 - Recipe tables vary between pages; extraction needs testing across many item pages.
 - Wiki text is CC BY-NC-SA. If the app is shared, users supply their own ZIM and run the ingest
   rather than receiving a prebuilt database.

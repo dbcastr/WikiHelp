@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/wiki",
+    "crates/ingest",
+    "crates/answer",
+    "crates/voice",
+    "app/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Shared dependency versions. Crates opt in with `name.workspace = true`.
+# rusqlite MUST come from here: libsqlite3-sys can only be linked once per build.
+[workspace.dependencies]
+wikihelp-core = { path = "crates/core" }
+wiki = { path = "crates/wiki" }
+answer = { path = "crates/answer" }
+voice = { path = "crates/voice" }
+
+async-trait = "0.1"
+directories = "6"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

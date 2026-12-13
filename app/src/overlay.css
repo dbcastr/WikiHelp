@@ -1,0 +1,75 @@
+/* The window is transparent and click-through; only the panel is drawn. Values come from
+   OverlaySettings through the custom properties, set by overlay.js. */
+:root {
+  --font-family: "Segoe UI";
+  --font-size: 16px;
+  --text-color: #ffffff;
+  --question-color: #b8b8b8;
+  --background-color: #000000;
+  --opacity: 0.75;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  /* Bottom corners grow the panel upwards from the bottom edge; top corners downwards. */
+  justify-content: flex-end;
+  font-family: var(--font-family), sans-serif;
+  font-size: var(--font-size);
+  line-height: 1.35;
+  user-select: none;
+  cursor: default;
+}
+
+body[data-corner^="top"] {
+  justify-content: flex-start;
+}
+
+.panel {
+  box-sizing: border-box;
+  max-height: 100%;
+  overflow: hidden;
+  padding: 0.6em 0.8em;
+  border-radius: 6px;
+  /* Long unbroken text (a URL, an error blob) wraps instead of running off the side. */
+  overflow-wrap: anywhere;
+  color: var(--text-color);
+  /* Only the background is translucent; text stays fully opaque. */
+  background-color: color-mix(
+    in srgb,
+    var(--background-color) calc(var(--opacity) * 100%),
+    transparent
+  );
+}
+
+.panel[hidden],
+.panel [hidden] {
+  display: none;
+}
+
+.question,
+.note {
+  color: var(--question-color);
+}
+
+.question {
+  margin-bottom: 0.3em;
+}
+
+.text {
+  white-space: pre-wrap;
+}
+
+/* Small lines under the answer: the gate ("Hardmode, post-Plantera") and "Stage saved: …". */
+.note {
+  margin-top: 0.3em;
+  font-size: 0.85em;
+}

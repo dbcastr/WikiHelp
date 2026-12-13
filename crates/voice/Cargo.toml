@@ -1,0 +1,35 @@
+[package]
+name = "voice"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wikihelp-core.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+whisper-rs = { version = "0.16", features = ["vulkan"] }
+# The same whisper-rs-sys whisper-rs builds on, for the few ggml calls it doesn't wrap (a Vulkan
+# start-up check that catches C++ exceptions, the device whisper.cpp will pick).
+whisper-rs-sys = "0.15"
+cpal = "0.18"
+rubato = "5"
+sha2 = "0.11"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
+tokio = { workspace = true, features = ["fs", "io-util", "process"] }
+# Unpacks the Piper engine download (deflate only, pure Rust).
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+# A Job Object so Piper ends with WikiHelp even on process::exit or a crash.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+hound = "3.5"
+rusqlite.workspace = true

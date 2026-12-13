@@ -1,0 +1,20 @@
+# Transcription fixtures, made offline with Windows' speech synthesizer by make_fixtures.ps1.
+# file | voice | spoken text (respelled where the synthesizer would mispronounce) | name the transcript must contain
+#
+# A leading "?" marks names base.en misses on these clips even with the vocabulary prompt: the
+# spoken form is a plain English word ("lizard", "meow mirror") or the synthesizer slurs it.
+# tests/transcribe.rs prints those but doesn't fail on them; answering matches misheard names
+# by sound. small.en gets Meowmere and Steampunker right.
+zenith | David | How do I craft the Zenith? | Zenith
+chlorophyte | Zira | Where do I find Chlorophyte Ore? | Chlorophyte
+skeletron_prime | David | How do I summon Skeletron Prime? | Skeletron Prime
+eye_of_cthulhu | Zira | What does the Eye of Kuh-thoo-loo drop? | Eye of Cthulhu
+plantera | David | How do I beat Plantera? | Plantera
+terra_blade | Zira | What do I need for the Terra Blade? | Terra Blade
+steampunker | David | When does the Steampunker move in? | ?Steampunker
+pwnhammer | Zira | Where do I get the Pone hammer? | Pwnhammer
+duke_fishron | David | How do I fight Duke Fishron? | Duke Fishron
+lihzahrd | Zira | What drops the Lizard Power Cell? | ?Lihzahrd Power Cell
+orichalcum | David | How do I make Orikalkum armor? | ?Orichalcum
+deerclops | Zira | Where do I find the Deerclops? | Deerclops
+meowmere | David | How do I get the Meow-meer? | ?Meowmere

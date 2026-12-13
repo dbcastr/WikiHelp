@@ -1,0 +1,16 @@
+[package]
+name = "wikihelp-core"
+description = "Shared types, traits and database schema for WikiHelp (the contract between crates)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+directories.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true

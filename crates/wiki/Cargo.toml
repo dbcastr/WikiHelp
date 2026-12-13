@@ -1,0 +1,15 @@
+[package]
+name = "wiki"
+description = "Offline wiki pipeline for WikiHelp: ZIM reader, HTML cleaning and recipe extraction"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wikihelp-core.workspace = true
+thiserror.workspace = true
+memmap2 = "0.9"
+zstd = "0.13"
+scraper = "0.29"
+ego-tree = "0.11"
+

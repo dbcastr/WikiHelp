@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "properties": {
+    "sources": { "type": "array", "items": { "type": "integer" } },
+    "found": { "type": "boolean" },
+    "gate": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+    "answer": { "type": "string" },
+    "stage": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+  },
+  "required": ["sources", "found", "gate", "answer", "stage"],
+  "additionalProperties": false
+}

@@ -1,0 +1,57 @@
+# Held-out retrieval questions from the step 6–8 review, written without looking at the
+# retriever. Same format as questions.txt. Most target pages outside the fixture; questions
+# whose expected pages are not in the database being tested are counted as not applicable.
+
+# Probe 1
+fact      | where do I find the terror blade             | Terra Blade
+fact      | where do I get her mees boots                | Hermes Boots
+fact      | what drops the rod of discord                | Rod of Discord
+fact      | how do I get to hardmode                     | Hardmode; Wall of Flesh; Guide:Walkthrough
+fact      | how do I get the nurse to move in            | Nurse
+fact      | what does the arms dealer sell               | Arms Dealer
+fact      | how do I get the goblin tinkerer             | Goblin Tinkerer
+recipe    | how do I craft a nights edge                 | Night's Edge
+fact      | how do I summon the queen bee                | Queen Bee
+fact      | where can I find life crystals               | Life Crystal
+recipe    | how do I make a grappling hook               | Hooks; Grappling Hook
+fact      | what drops souls of flight                   | Soul of Flight
+fact      | how do I summon duke fishron                 | Duke Fishron
+guide     | how do I beat the destroyer                  | The Destroyer; Guide:The Destroyer strategies
+recipe    | how do i craft an anchor shield              | Ankh Shield
+guide     | how do i beat sceletron                      | Skeletron; Guide:Skeletron strategies
+fact      | where do I find chlorophyte                  | Chlorophyte Ore; Chlorophyte
+fact      | how do I get wings                           | Wings
+fact      | what does the witch doctor sell              | Witch Doctor
+fact      | what drops the lihzahrd power cell           | Lihzahrd Power Cell
+fact      | how do I summon the empress of light         | Empress of Light
+recipe    | what do I need to make a cell phone          | Cell Phone
+fact      | where do I find the angler                   | Angler
+fact      | who sells the minishark                      | Minishark; Arms Dealer
+
+# Probe 2
+fact      | how do I get the steampunker                 | Steampunker
+fact      | what drops the slime staff                   | Slime Staff
+fact      | how do i summon king slime                   | King Slime
+guide     | how do i beat golam                          | Golem; Guide:Golem strategies
+guide     | how do i beat the deer clops                 | Deerclops; Guide:Deerclops strategies
+fact      | how do i summon the lunatic cultest          | Lunatic Cultist
+fact      | where do i get frostspark boots              | Frostspark Boots
+guide     | how do I beat the twins                      | The Twins; Guide:The Twins strategies
+recipe    | how do I make an iron pickaxe                | Iron Pickaxe
+fact      | where is the jungle temple                   | Jungle Temple
+fact      | what does the clothier sell                  | Clothier
+recipe    | how do i craft a hermes boot                 | Hermes Boots
+fact      | how do I summon plan tera                    | Plantera
+fact      | who sells wire                               | Wire; Mechanic
+fact      | what does the mechanic sell                  | Mechanic
+fact      | where do I get a magic mirror                | Magic Mirrors; Magic Mirror
+recipe    | how do i craft a zenyth                      | Zenith
+fact      | what drops the worm scarf                    | Worm Scarf
+guide     | how do i beat the eater of worlds            | Eater of Worlds; Guide:Eater of Worlds strategies
+recipe    | how do I make a bed                          | Beds; Bed
+
+# Probe 3
+fact      | um so yeah I was wondering like where exactly do I go to find the thing that drops the souls of flight in hardmode after the mechanical bosses | Soul of Flight; Wyvern
+what_next | what should I do next Hardmode, post-Plantera              | Guide:Walkthrough/Hardmode
+what_next | what should I do next Post-Moon Lord                       | Guide:Walkthrough/Hardmode; Guide:Walkthrough
+what_next | what should I do next Pre-Hardmode, post-Eye of Cthulhu    | Guide:Walkthrough

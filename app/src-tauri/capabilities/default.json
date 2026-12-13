@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The overlay listens for view updates from the backend and asks for its initial state.",
+  "windows": ["overlay"],
+  "permissions": ["core:event:default"]
+}

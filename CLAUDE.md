@@ -30,11 +30,33 @@ Voice-driven Terraria helper. Read `PLAN.md` for goals, decisions and the step l
 | `app/` | desktop | Tauri app: overlay, tray, hotkey, settings UI |
 | `PLAN.md`, `CLAUDE.md`, `.claude/` | lead | Plan and agent setup |
 
+## Shared contract (`crates/core`, package `wikihelp-core`)
+
+- Traits: `Recorder`, `Transcriber`, `Retriever` (sync, local work) and `Answerer`, `Speaker`
+  (async via `async-trait`, network work). Types: `Answer`, `Excerpt`, `Stage`, `AudioClip`,
+  `Recipe`, `Settings`, one `Error` enum (`Offline`, `MissingKey`, `Api`, …).
+- **Database schema** is `crates/core/src/schema.sql` (`wikihelp_core::schema::SQL`,
+  `SCHEMA_VERSION`). `ingest` creates it; `answer` and `voice` read it. Tests can build a tiny
+  database from it without the ZIM.
+- **Name matching:** every `*_norm` column and every question lookup uses
+  `wikihelp_core::normalize_name`. Never write a second normalizer.
+- **Dev data paths** (workspace root): `data/wiki.db` (full ingest), `data/fixture.db`
+  (`ingest --fixture`), `data/models/` (Whisper). Installed app: `wikihelp_core::paths`.
+- **Shared dependency versions** live in the root `[workspace.dependencies]`. `rusqlite` must be
+  taken from there (`rusqlite.workspace = true`) because SQLite can only be linked once. Other
+  crates may be added directly to your own crate's `Cargo.toml`.
+
 ## Commands
 
-- Build / test one crate: `cargo test -p <crate>` (offline tests only)
+- Build / test one crate: `cargo test -p <crate>` (offline tests only). Package names:
+  `wikihelp-core`, `wiki`, `ingest`, `answer`, `voice`, `wikihelp` (the app, `app/src-tauri`).
 - Lint: `cargo clippy -p <crate> -- -D warnings`, format: `cargo fmt -p <crate>`
 - Cargo shares one `target/` lock; if a build waits on the lock, another agent is building — just wait.
+- Building `voice` (and so the whole workspace and the app once it links voice) compiles whisper.cpp
+  with Vulkan: it needs `VULKAN_SDK` set and `glslc` (in `%VULKAN_SDK%\Bin`), CMake and Ninja on
+  PATH; LLVM is found in its default folder. `.cargo/config.toml` sets the CMake generator and a
+  short-path include. The first build of whisper.cpp takes a few minutes per profile. If a shell
+  predates the SDK install, refresh `Path` and `VULKAN_SDK` from the registry for that command.
 
 ## Working style
 

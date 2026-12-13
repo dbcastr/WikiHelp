@@ -1,0 +1,69 @@
+# Whisper vocabulary prompt: Terraria names that Whisper misspells or mishears without help.
+#
+# One name per line, spelled exactly as in the wiki's `vocabulary` table (a test checks this
+# against data/wiki.db). Lines starting with # are comments. The names are joined with ", " and
+# given to Whisper as prompt tokens, which hold at most 223 tokens (a test checks the count with
+# the real tokenizer). Spend the budget on unusual words; ordinary phrases such as "Wall of
+# Flesh" or "Blood Moon" come out right anyway, and misheard names are also corrected later in
+# answering's retrieval. Changes need a rebuild (the file is compiled in).
+
+# Bosses
+Eye of Cthulhu
+Brain of Cthulhu
+Skeletron Prime
+Deerclops
+Plantera
+Duke Fishron
+Lunatic Cultist
+Empress of Light
+Queen Slime
+Mechdusa
+Pumpking
+Everscream
+
+# NPCs
+Dryad
+Demolitionist
+Steampunker
+Tavernkeep
+Zoologist
+Goblin Tinkerer
+Clothier
+
+# Biomes, events, progress
+The Hallow
+The Crimson
+Jungle Temple
+Shimmer
+Old One's Army
+Hardmode
+
+# Items
+Zenith
+Terra Blade
+Meowmere
+Terrarian
+Pwnhammer
+Chlorophyte Ore
+Orichalcum Ore
+Mythril Ore
+Adamantite Ore
+Palladium Ore
+Demonite Ore
+Crimtane Ore
+Shroomite Bar
+Ichor
+Hellstone
+Luminite
+Ectoplasm
+Lihzahrd Power Cell
+Megashark
+Daedalus Stormbow
+Muramasa
+Influx Waver
+Abeemination
+Ankh Shield
+Terraspark Boots
+Extractinator
+Clentaminator
+Terraprisma

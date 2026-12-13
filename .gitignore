@@ -1,6 +1,7 @@
 # Wiki source and generated databases (local only, CC BY-NC-SA content)
 *.zim
 *.db
+*.db.tmp
 *.db-journal
 *.db-wal
 *.db-shm
